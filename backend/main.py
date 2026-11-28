@@ -711,6 +711,53 @@ async def get_quiz_history(credentials: HTTPAuthorizationCredentials = Depends(s
     except jwt.PyJWTError:
         raise HTTPException(status_code=401, detail="Token không hợp lệ hoặc đã hết hạn.")
 
+
+
+#! ==========================================
+#! LESSON MANAGEMENT (ADMIN & PUBLIC + DRIVE INTEGRATION)
+#! ==========================================
+
+#! ==========================================
+#! KIỂM TRA QUYỀN ADMIN & QUẢN LÝ NGƯỜI DÙNG
+#! ==========================================
+
+class RoleUpdateRequest(BaseModel):
+    role: str  # "admin" | "student" | "user"
+
+def get_admin_user(
+    request: Request,
+    token: Optional[str] = None,
+    access_token: Optional[str] = Cookie(None),
+    db: Session = Depends(get_db)
+):
+    actual_token = None
+    auth_header = request.headers.get("Authorization")
+    if auth_header and auth_header.startswith("Bearer "):
+        actual_token = auth_header.split(" ")[1]
+    if not actual_token:
+        actual_token = token or access_token
+
+    if not actual_token:
+        raise HTTPException(status_code=401, detail="Phiên làm việc đã hết hạn.")
+
+    actual_token = actual_token.replace("Bearer ", "").strip()
+
+    try:
+        decoded_token = jwt.decode(actual_token, JWT_SECRET, algorithms=[JWT_ALGORITHM])
+        email = decoded_token.get("email")
+        user_id = decoded_token.get("user_id")
+        
+        db_user = db.query(User).filter(User.id == user_id).first()
+        is_admin = (email in ADMIN_EMAILS) or (db_user and db_user.role == "admin")
+        
+        if not is_admin:
+            raise HTTPException(status_code=403, detail="Tài khoản không có quyền Admin!")
+            
+        return user_id
+    except jwt.PyJWTError:
+        raise HTTPException(status_code=401, detail="Mã xác thực Admin không hợp lệ.")
+
+
 #! ==========================================
 # !FLASHCARD ENDPOINTS
 # !==========================================
@@ -867,49 +914,92 @@ def get_flashcard_progress(credentials: HTTPAuthorizationCredentials = Depends(s
     entries = db.query(FlashcardProgress).filter(FlashcardProgress.user_id == user_id).all()
     return {e.flashcard_id: e.status for e in entries}
 
-#! ==========================================
-#! LESSON MANAGEMENT (ADMIN & PUBLIC + DRIVE INTEGRATION)
-#! ==========================================
 
-#! ==========================================
-#! KIỂM TRA QUYỀN ADMIN & QUẢN LÝ NGƯỜI DÙNG
-#! ==========================================
+class AdminFlashcardSchema(BaseModel):
+    topic: str
+    word: str
+    phonetic: Optional[str] = ""
+    part_of_speech: Optional[str] = ""
+    meaning: str
+    example_en: Optional[str] = ""
+    example_vi: Optional[str] = ""
+    image_url: Optional[str] = ""
 
-class RoleUpdateRequest(BaseModel):
-    role: str  # "admin" | "student" | "user"
-
-def get_admin_user(
-    request: Request,
-    token: Optional[str] = None,
-    access_token: Optional[str] = Cookie(None),
+@app.post("/api/admin/flashcards", response_model=FlashcardResponseSchema)
+async def admin_create_flashcard(
+    payload: AdminFlashcardSchema,
+    admin_id: int = Depends(get_admin_user),
     db: Session = Depends(get_db)
 ):
-    actual_token = None
-    auth_header = request.headers.get("Authorization")
-    if auth_header and auth_header.startswith("Bearer "):
-        actual_token = auth_header.split(" ")[1]
-    if not actual_token:
-        actual_token = token or access_token
+    topic = payload.topic.strip()
+    word = payload.word.strip()
+    meaning = payload.meaning.strip()
 
-    if not actual_token:
-        raise HTTPException(status_code=401, detail="Phiên làm việc đã hết hạn.")
+    if not topic or not word or not meaning:
+        raise HTTPException(status_code=400, detail="Chủ đề, từ vựng và nghĩa tiếng Việt không được để trống.")
 
-    actual_token = actual_token.replace("Bearer ", "").strip()
+    image_url = (payload.image_url or "").strip()
+    if not image_url:
+        image_url = await fetch_illustration_image(word)
 
-    try:
-        decoded_token = jwt.decode(actual_token, JWT_SECRET, algorithms=[JWT_ALGORITHM])
-        email = decoded_token.get("email")
-        user_id = decoded_token.get("user_id")
-        
-        db_user = db.query(User).filter(User.id == user_id).first()
-        is_admin = (email in ADMIN_EMAILS) or (db_user and db_user.role == "admin")
-        
-        if not is_admin:
-            raise HTTPException(status_code=403, detail="Tài khoản không có quyền Admin!")
-            
-        return user_id
-    except jwt.PyJWTError:
-        raise HTTPException(status_code=401, detail="Mã xác thực Admin không hợp lệ.")
+    new_card = Flashcard(
+        topic=topic,
+        word=word,
+        phonetic=(payload.phonetic or "").strip(),
+        part_of_speech=(payload.part_of_speech or "").strip(),
+        meaning=meaning,
+        example_en=(payload.example_en or "").strip(),
+        example_vi=(payload.example_vi or "").strip(),
+        image_url=image_url,
+        image_query=word,
+    )
+    db.add(new_card)
+    db.commit()
+    db.refresh(new_card)
+    return new_card
+
+@app.put("/api/admin/flashcards/{card_id}", response_model=FlashcardResponseSchema)
+async def admin_update_flashcard(
+    card_id: int,
+    payload: AdminFlashcardSchema,
+    admin_id: int = Depends(get_admin_user),
+    db: Session = Depends(get_db)
+):
+    card = db.query(Flashcard).filter(Flashcard.id == card_id).first()
+    if not card:
+        raise HTTPException(status_code=404, detail="Không tìm thấy thẻ flashcard.")
+
+    card.topic = payload.topic.strip() or card.topic
+    card.word = payload.word.strip() or card.word
+    card.phonetic = (payload.phonetic or "").strip()
+    card.part_of_speech = (payload.part_of_speech or "").strip()
+    card.meaning = payload.meaning.strip() or card.meaning
+    card.example_en = (payload.example_en or "").strip()
+    card.example_vi = (payload.example_vi or "").strip()
+
+    new_img = (payload.image_url or "").strip()
+    if new_img:
+        card.image_url = new_img
+
+    db.commit()
+    db.refresh(card)
+    return card
+
+@app.delete("/api/admin/flashcards/{card_id}")
+def admin_delete_flashcard(
+    card_id: int,
+    admin_id: int = Depends(get_admin_user),
+    db: Session = Depends(get_db)
+):
+    card = db.query(Flashcard).filter(Flashcard.id == card_id).first()
+    if not card:
+        raise HTTPException(status_code=404, detail="Không tìm thấy thẻ flashcard.")
+
+    db.delete(card)
+    db.commit()
+    return {"status": "ok", "message": f"Đã xóa từ '{card.word}'."}
+
+
 
 #! ==========================================
 #! CẤU HÌNH TRANG CHỦ (ADMIN CHỈNH SỬA)

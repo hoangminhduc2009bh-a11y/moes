@@ -1,39 +1,41 @@
 :root {
-    --primary: #4f46e5;
-    --primary-hover: #4338ca;
-    --primary-soft: #eef2ff;
+    --primary: #4338ca;
+    --primary-hover: #3730a3;
+    --primary-soft: #ebe9fe;
     --primary-border: #c7d2fe;
-    --accent: #0ea5e9;
-    --success: #10b981;
-    --success-soft: #ecfdf5;
-    --warning: #f59e0b;
-    --warning-soft: #fffbeb;
-    --danger: #ef4444;
-    --danger-soft: #fef2f2;
+    --accent: #0284c7;
+    --success: #0d9488;
+    --success-soft: #e6f6f4;
+    --warning: #d97706;
+    --warning-soft: #fef3c7;
+    --danger: #dc2626;
+    --danger-soft: #fee2e2;
 
-    --text-main: #111827;
-    --text-secondary: #374151;
-    --text-muted: #6b7280;
+    /* Chữ than ấm thay cho đen tuyền để giảm chói */
+    --text-main: #262522;
+    --text-secondary: #4a4741;
+    --text-muted: #78736a;
 
-    --bg-app: #f4f6fb;
-    --bg-surface: #ffffff;
-    --bg-subtle: #f8fafc;
+    /* Nền kem ấm dịu mắt (triệt tiêu ánh sáng xanh gắt) */
+    --bg-app: #f2efe9;
+    --bg-surface: #fbf9f5;
+    --bg-subtle: #f5f2eb;
     --bg-elevated: #ffffff;
-    --bg-topbar-glass: rgba(255, 255, 255, 0.88);
-    --border-color: #e5e7eb;
-    --border-strong: #d1d5db;
+    --bg-topbar-glass: rgba(251, 249, 245, 0.9);
+    --border-color: #e4dfd5;
+    --border-strong: #d3cdc0;
 
-    --flashcard-front-bg: linear-gradient(160deg, #ffffff 0%, #f5f7ff 100%);
-    --flashcard-back-bg: linear-gradient(160deg, #eef2ff 0%, #ffffff 100%);
-    --hero-gradient: linear-gradient(135deg, #312e81 0%, #4f46e5 55%, #0284c7 100%);
+    --flashcard-front-bg: linear-gradient(160deg, #fbf9f5 0%, #f3efe6 100%);
+    --flashcard-back-bg: linear-gradient(160deg, #ebe9fe 0%, #fbf9f5 100%);
+    --hero-gradient: linear-gradient(135deg, #312e81 0%, #4338ca 55%, #0369a1 100%);
 
     --sidebar-width: 268px;
     --radius-sm: 10px;
     --radius: 14px;
     --radius-lg: 20px;
-    --shadow-sm: 0 1px 2px rgba(17, 24, 39, 0.04);
-    --shadow: 0 8px 24px -4px rgba(17, 24, 39, 0.06), 0 2px 6px -1px rgba(17, 24, 39, 0.04);
-    --shadow-lg: 0 20px 40px -8px rgba(17, 24, 39, 0.14);
+    --shadow-sm: 0 1px 2px rgba(38, 37, 34, 0.05);
+    --shadow: 0 8px 24px -4px rgba(38, 37, 34, 0.07), 0 2px 6px -1px rgba(38, 37, 34, 0.04);
+    --shadow-lg: 0 20px 40px -8px rgba(38, 37, 34, 0.14);
 }
 
 /* =========================================================
@@ -1868,4 +1870,185 @@ aside.sidebar-active {
     .exam-lobby-title {
         font-size: 1.2rem;
     }
+}
+
+
+
+
+/* =========================================================
+   15. ĐỒNG BỘ MÀU SẮC DARK / LIGHT MODE TOÀN HỆ THỐNG
+   ========================================================= */
+.custom-quiz-container {
+    max-width: 740px;
+    margin: 0.5rem auto;
+}
+
+.custom-quiz-header {
+    margin-bottom: 1.5rem;
+}
+
+.custom-quiz-badge {
+    display: inline-block;
+    background: var(--primary-soft);
+    color: var(--primary);
+    border: 1px solid var(--primary-border);
+    padding: 4px 12px;
+    border-radius: 999px;
+    font-size: 0.74rem;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    margin-bottom: 0.65rem;
+}
+
+.custom-quiz-header h1 {
+    margin: 0 0 0.45rem 0;
+    font-size: 1.6rem;
+    font-weight: 800;
+    color: var(--text-main);
+}
+
+.custom-quiz-header p {
+    margin: 0;
+    color: var(--text-muted);
+    font-size: 0.92rem;
+    line-height: 1.55;
+}
+
+.custom-quiz-card {
+    background: var(--bg-subtle);
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-lg);
+    padding: 1.65rem;
+    box-shadow: var(--shadow-sm);
+}
+
+.custom-quiz-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+    gap: 14px;
+    margin-bottom: 1.35rem;
+}
+
+.custom-quiz-label {
+    display: block;
+    font-weight: 600;
+    font-size: 0.88rem;
+    margin-bottom: 6px;
+    color: var(--text-secondary);
+}
+
+.custom-quiz-suggestions {
+    margin-bottom: 1.5rem;
+    padding-top: 0.25rem;
+}
+
+.custom-quiz-suggest-title {
+    font-size: 0.82rem;
+    font-weight: 600;
+    color: var(--text-muted);
+    margin-bottom: 8px;
+}
+
+.custom-quiz-chips {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.quiz-topic-chip {
+    cursor: pointer;
+    background: var(--bg-surface);
+    border: 1px solid var(--primary-border);
+    color: var(--primary);
+    padding: 6px 13px;
+    border-radius: 999px;
+    font-family: inherit;
+    font-size: 0.8rem;
+    font-weight: 600;
+    transition: all 0.18s ease;
+    display: inline-block;
+}
+
+.quiz-topic-chip:hover {
+    background: var(--primary-soft);
+    border-color: var(--primary);
+    transform: translateY(-1px);
+}
+
+.custom-quiz-submit {
+    width: 100%;
+    padding: 0.85rem 1.25rem;
+    font-size: 0.96rem;
+    border-radius: var(--radius);
+}
+
+.themed-panel-box {
+    background: var(--bg-subtle);
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-sm);
+    padding: 14px 16px;
+    color: var(--text-main);
+}
+
+.themed-quote-box {
+    background: var(--bg-subtle);
+    border-left: 4px solid var(--primary);
+    padding: 12px 14px;
+    margin: 12px 0;
+    border-radius: 0 8px 8px 0;
+    color: var(--text-secondary);
+}
+
+.themed-divider {
+    border: 0;
+    border-top: 1px solid var(--border-color);
+    margin: 1.25rem 0;
+}
+
+.themed-table {
+    width: 100%;
+    border-collapse: collapse;
+    background: var(--bg-surface);
+    border-radius: 8px;
+    overflow: hidden;
+    border: 1px solid var(--border-color);
+}
+
+.themed-table th {
+    background: var(--bg-subtle);
+    color: var(--text-muted);
+    padding: 10px 12px;
+    text-align: left;
+    font-size: 0.8rem;
+}
+
+.themed-table td {
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--border-color);
+    color: var(--text-main);
+    font-size: 0.85rem;
+}
+
+.admin-answer-hint {
+    margin-top: 10px;
+    padding: 10px 12px;
+    background: var(--warning-soft);
+    border: 1px dashed var(--warning);
+    border-radius: 8px;
+    color: var(--text-main);
+}
+
+[data-theme="dark"] .form-control {
+    background-color: var(--bg-surface);
+    color: var(--text-main);
+    border-color: var(--border-strong);
+}
+
+[data-theme="dark"] .form-control::placeholder {
+    color: var(--text-muted);
+}
+
+[data-theme="dark"] select.form-control option {
+    background-color: var(--bg-surface);
+    color: var(--text-main);
 }

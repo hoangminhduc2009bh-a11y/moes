@@ -7,18 +7,17 @@ const API_BASE = typeof CONFIG !== 'undefined'
         ? "http://localhost:8000"
         : window.location.origin);
 
-
 let currentFlashcards = [];
 let currentFlashcardIndex = 0;
 let currentFlashcardTopic = "";
-let currentFlashcardProgress = {}; //? { flashcard_id: "known" | "learning" | "new" }
+let currentFlashcardProgress = {};
 let exerciseTimerInterval = null;
 let editingQuizItems = [];
 let pendingExerciseSession = null;
+
 //! ==========================================
 //! 1. CHUẨN HÓA TOKEN & COOKIE
 //! ==========================================
-
 function getCookie(name) {
     const value = `; ${document.cookie}`;
     const parts = value.split(`; ${name}=`);
@@ -29,7 +28,7 @@ function getCookie(name) {
 function getCleanToken() {
     let rawToken = localStorage.getItem('access_token') || localStorage.getItem('token') || getCookie('access_token') || "";
     let token = String(rawToken).trim();
-    
+
     if (token.startsWith('Bearer ')) token = token.replace('Bearer ', '');
     if (token.startsWith('"')) token = token.substring(1);
     if (token.endsWith('"')) token = token.substring(0, token.length - 1);
@@ -66,16 +65,11 @@ function toggleTheme() {
     syncThemeButtonIcon();
 }
 
-
-
-
-
 //! ==========================================
 //! 2. TẢI VÀ CHUYỂN ĐỔI BÀI HỌC
 //! ==========================================
 async function switchLessonView(lessonId) {
     if (exerciseTimerInterval) {
-        //! reset thoi gian
         clearInterval(exerciseTimerInterval);
     }
 
@@ -109,14 +103,7 @@ async function switchLessonView(lessonId) {
         }
 
         if (lesson) {
-            const userInfoRaw = localStorage.getItem('user_info');
-            let isAdmin = false;
-            if (userInfoRaw) {
-                try {
-                    const u = JSON.parse(userInfoRaw);
-                    isAdmin = u.email === 'hoangminhduc2009.bh@gmail.com' || u.role === 'admin';
-                } catch (e) {}
-            }
+            const isAdmin = isCurrentUserAdmin();
 
             if (lesson.type === 'exercise') {
                 renderExerciseLobby(lesson, viewport, isAdmin);
@@ -127,8 +114,8 @@ async function switchLessonView(lessonId) {
             if (isAdmin) {
                 adminActionsHtml = `
                     <div style="display: flex; gap: 6px; flex-shrink: 0;">
-                        <button class="btn btn-primary" style="background-color: #eab308; color: #fff; border:none; padding: 6px 12px;" onclick="showEditForm(${lesson.id})">✏️ Sửa</button>
-                        <button class="btn btn-danger" style="padding: 6px 12px;" onclick="deleteLesson(${lesson.id})">🗑️ Xóa</button>
+                        <button class="btn btn-sm" style="background-color: var(--warning); color: #fff;" onclick="showEditForm(${lesson.id})">✏️ Sửa</button>
+                        <button class="btn btn-sm btn-danger" onclick="deleteLesson(${lesson.id})">🗑️ Xóa</button>
                     </div>
                 `;
             }
@@ -136,11 +123,11 @@ async function switchLessonView(lessonId) {
             let attachmentHtml = "";
             if (lesson.document) {
                 attachmentHtml = `
-                    <div class="lesson-attachment" style="margin-top:20px; padding:15px; background:#f8fafc; border:1px solid #cbd5e1; border-radius:8px;">
-                        <h3 style="margin-top:0;">📎 Tài liệu đính kèm</h3>
-                        <p class="attachment-filename" style="word-break: break-all;">${escapeHtml(lesson.document.file_name)}</p>
-                        <div class="attachment-actions" style="display:flex; gap:10px; margin-top:10px; flex-wrap: wrap;">
-                            <a href="${lesson.document.web_view_link}" target="_blank" rel="noopener noreferrer" class="btn btn-primary" style="text-decoration:none; background:#3b82f6; color:#fff;">
+                    <div class="themed-panel-box" style="margin-top:20px;">
+                        <h3 style="margin-top:0; color:var(--text-main);">📎 Tài liệu đính kèm</h3>
+                        <p style="word-break: break-all; color:var(--text-secondary);">${escapeHtml(lesson.document.file_name)}</p>
+                        <div style="display:flex; gap:10px; margin-top:10px; flex-wrap: wrap;">
+                            <a href="${lesson.document.web_view_link}" target="_blank" rel="noopener noreferrer" class="btn btn-primary" style="text-decoration:none;">
                                 👁️ Xem trực tuyến
                             </a>
                             <a href="${lesson.document.web_content_link}" target="_blank" rel="noopener noreferrer" class="btn btn-success" style="text-decoration:none;">
@@ -152,33 +139,32 @@ async function switchLessonView(lessonId) {
             }
 
             const bodyHtml = lesson.content && lesson.content.trim()
-                ? `<div id="dynamic-content-area">${lesson.content}</div>`
+                ? `<div id="dynamic-content-area" style="color:var(--text-main); line-height:1.65;">${lesson.content}</div>`
                 : lesson.document
-                ? `<p style="color:#64748b;">Bài học này sử dụng tài liệu đính kèm bên dưới.</p>`
-                : `<p style="color:#64748b;">Bài học chưa có nội dung.</p>`;
+                ? `<p style="color:var(--text-muted);">Bài học này sử dụng tài liệu đính kèm bên dưới.</p>`
+                : `<p style="color:var(--text-muted);">Bài học chưa có nội dung.</p>`;
 
             viewport.innerHTML = `
                 <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; flex-wrap: wrap; margin-bottom: 15px;">
                     <h1 style="margin:0;">${escapeHtml(lesson.title)}</h1>
                     ${adminActionsHtml}
                 </div>
-                <p style="color: #475569; font-size: 0.9rem;"><b>Phân loại:</b> Bài học Ngữ pháp | <b>Trình độ:</b> ${escapeHtml(lesson.level) || 'Mọi cấp độ'}</p>
-                <blockquote style="background: #f8fafc; border-left: 4px solid #3b82f6; padding: 10px; margin: 10px 0; border-radius: 0 6px 6px 0;">
+                <p style="color: var(--text-muted); font-size: 0.9rem;"><b>Phân loại:</b> Bài học Ngữ pháp | <b>Trình độ:</b> ${escapeHtml(lesson.level) || 'Mọi cấp độ'}</p>
+                <blockquote class="themed-quote-box">
                     <b>Tóm tắt:</b> ${escapeHtml(lesson.summary) || 'Chưa có tóm tắt'}
                 </blockquote>
-                <hr style="border:0; border-top: 1px solid #cbd5e1; margin: 1.25rem 0;">
+                <hr class="themed-divider">
                 ${bodyHtml}
                 ${attachmentHtml}
             `;
         } else {
-            viewport.innerHTML = `<p style="color:var(--danger, #ef4444)">❌ Không tìm thấy bài học ID ${lessonId}.</p>`;
+            viewport.innerHTML = `<p style="color:var(--danger)">❌ Không tìm thấy bài học ID ${lessonId}.</p>`;
         }
     } catch (error) {
         console.error("Lesson pipeline crash:", error);
-        viewport.innerHTML = `<p style="color:var(--danger, #ef4444)">⚠️ Lỗi kết nối đồng bộ kho dữ liệu bài học.</p>`;
+        viewport.innerHTML = `<p style="color:var(--danger)">⚠️ Lỗi kết nối đồng bộ kho dữ liệu bài học.</p>`;
     }
 }
-
 
 let cachedHomeIntro = {
     title: "Chào mừng đến với MOES — Nền tảng học Tiếng Anh thông minh cùng AI",
@@ -208,7 +194,6 @@ async function renderHomeDashboard(viewport) {
         const theories = allLessons.filter(l => l.type !== 'exercise');
         const exercises = allLessons.filter(l => l.type === 'exercise');
 
-        // Tính toán lộ trình đã học
         const completedCount = quizHistory.length;
         const totalAvailable = Math.max(exercises.length + theories.length, 1);
         const progressPercent = Math.min(100, Math.round((completedCount / totalAvailable) * 100));
@@ -220,7 +205,6 @@ async function renderHomeDashboard(viewport) {
             ? `<button class="btn" style="background:rgba(255,255,255,0.2); color:#fff; border:1px solid rgba(255,255,255,0.35);" onclick="openEditHomeIntroModal()">✏️ Chỉnh sửa giới thiệu</button>`
             : "";
 
-        // Đề cử học tập (lấy tối đa 4 mục nổi bật)
         const recommendedLessonsHtml = allLessons.slice(0, 4).map(item => `
             <div class="home-rec-item" onclick="switchLessonView(${item.id})">
                 <div style="min-width:0;">
@@ -235,15 +219,14 @@ async function renderHomeDashboard(viewport) {
             </div>
         `).join('') || `<div style="color:var(--text-muted); font-size:0.85rem;">Chưa có bài học nào được đăng tải.</div>`;
 
-        //! Lộ trình đã học
         const recentHistoryHtml = quizHistory.slice(0, 3).map(h => `
             <div class="home-history-item" style="padding:8px 10px; font-size:0.84rem;">
                 <span style="font-weight:600; color:var(--text-main); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:65%;">✅ ${escapeHtml(h.topic)}</span>
                 <span style="font-weight:700; color:${h.percentage >= 70 ? 'var(--success)' : 'var(--warning)'};">${h.correct_answers}/${h.total_questions} (${h.percentage}%)</span>
             </div>
         `).join('') || `<div style="color:var(--text-muted); font-size:0.84rem;">Bạn chưa hoàn thành bài luyện tập nào. Hãy bắt đầu với một đề gợi ý bên cạnh nhé!</div>`;
+
         viewport.innerHTML = `
-            <!-- 1. GIỚI THIỆU & TỔNG QUAN WEB -->
             <div class="home-hero-card">
                 <div class="home-hero-top">
                     <span class="home-hero-badge">🚀 MY ONLINE ENGLISH STUDY</span>
@@ -257,34 +240,32 @@ async function renderHomeDashboard(viewport) {
                 </div>
             </div>
 
-            <!-- 2. CÁC TÍNH NĂNG CHÍNH -->
             <div class="home-section-title">
                 <span>⚡ Các tính năng nổi bật</span>
             </div>
             <div class="home-features-grid">
                 <div class="home-feature-card" onclick="showFlashcardView()">
-                    <div class="home-feature-icon" style="background:#eff6ff; color:#2563eb;">🗂️</div>
+                    <div class="home-feature-icon" style="background:var(--primary-soft); color:var(--primary);">🗂️</div>
                     <div style="font-weight:700; font-size:0.95rem;">Flashcard Từ vựng AI</div>
                     <div style="font-size:0.82rem; color:var(--text-muted); line-height:1.45;">Tạo bộ thẻ từ vựng kèm phiên âm IPA, hình ảnh minh họa và lưu tiến độ thuộc bài.</div>
                 </div>
                 <div class="home-feature-card" onclick="showCustomQuizView()">
-                    <div class="home-feature-icon" style="background:#f0fdf4; color:#16a34a;">✨</div>
+                    <div class="home-feature-icon" style="background:var(--success-soft); color:var(--success);">✨</div>
                     <div style="font-weight:700; font-size:0.95rem;">Tự tạo bài tập AI</div>
                     <div style="font-size:0.82rem; color:var(--text-muted); line-height:1.45;">Tự chọn chủ đề, trình độ và số câu hỏi để AI thiết kế đề luyện tập tức thì.</div>
                 </div>
                 <div class="home-feature-card" onclick="document.querySelector('#dynamic-menu-exercises a')?.click()">
-                    <div class="home-feature-icon" style="background:#fffbeb; color:#d97706;">📝</div>
+                    <div class="home-feature-icon" style="background:var(--warning-soft); color:var(--warning);">📝</div>
                     <div style="font-weight:700; font-size:0.95rem;">Kho đề & Thi thử</div>
                     <div style="font-size:0.82rem; color:var(--text-muted); line-height:1.45;">Làm bài tính giờ chuẩn cấu trúc, chấm điểm tự động và giải thích chi tiết từng câu.</div>
                 </div>
                 <div class="home-feature-card" onclick="toggleAISidebar()">
-                    <div class="home-feature-icon" style="background:#f3e8ff; color:#7e22ce;">🤖</div>
+                    <div class="home-feature-icon" style="background:rgba(168, 85, 247, 0.16); color:#a855f7;">🤖</div>
                     <div style="font-weight:700; font-size:0.95rem;">Trợ lý Gia sư AI</div>
                     <div style="font-size:0.82rem; color:var(--text-muted); line-height:1.45;">Giải đáp thắc mắc ngữ pháp, dịch thuật và phân tích cấu trúc câu mọi lúc.</div>
                 </div>
             </div>
 
-            <!-- 3. ĐỀ CỬ HỌC TẬP & LỘ TRÌNH ĐÃ HỌC -->
             <div class="home-two-col">
                 <div class="home-panel-box">
                     <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
@@ -299,7 +280,7 @@ async function renderHomeDashboard(viewport) {
                 <div class="home-panel-box">
                     <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
                         <h3 style="margin:0; font-size:1.02rem; color:var(--text-main);">📈 Lộ trình đã học</h3>
-                        <button class="btn btn-sm" style="background:#e2e8f0; color:var(--text-main);" onclick="showProfileView()">Chi tiết</button>
+                        <button class="btn btn-sm btn-secondary" onclick="showProfileView()">Chi tiết</button>
                     </div>
                     <div style="display:flex; gap:12px; margin:10px 0;">
                         <div class="home-stat-mini">
@@ -358,7 +339,7 @@ function openEditHomeIntroModal() {
                     <textarea id="intro-edit-overview" class="form-control" rows="5">${escapeHtml(cachedHomeIntro.overview)}</textarea>
                 </div>
                 <div style="display:flex; justify-content:flex-end; gap:8px;">
-                    <button class="btn" style="background:#e2e8f0;" onclick="document.getElementById('edit-home-intro-modal')?.remove()">Hủy</button>
+                    <button class="btn btn-secondary" onclick="document.getElementById('edit-home-intro-modal')?.remove()">Hủy</button>
                     <button class="btn btn-success" id="btn-save-home-intro" onclick="saveHomeIntroChanges()">💾 Lưu nội dung</button>
                 </div>
             </div>
@@ -400,9 +381,10 @@ async function saveHomeIntroChanges() {
     }
 }
 
-
 //! Dom Loaded Init
 document.addEventListener("DOMContentLoaded", function () {
+    syncThemeButtonIcon();
+
     try {
         const tokenFromCookie = getCookie('access_token');
         let userFromCookie = getCookie('user_info');
@@ -429,7 +411,7 @@ document.addEventListener("DOMContentLoaded", function () {
     const mainContentArea = document.querySelector('.main-content');
     if (mainContentArea) {
         mainContentArea.addEventListener('click', (e) => {
-            if (e.target.closest('#sidebar-toggle')) return; 
+            if (e.target.closest('#sidebar-toggle')) return;
             closeSidebarExplicitly();
         });
     }
@@ -446,6 +428,7 @@ document.addEventListener("DOMContentLoaded", function () {
     });
 
     setTimeout(() => {
+        syncThemeButtonIcon();
         checkLoginStatus();
         switchLessonView('all');
         loadSidebarLessons();
@@ -475,17 +458,17 @@ function checkLoginStatus() {
     const btnLogin = document.getElementById("btn-login");
     const userInfoArea = document.getElementById("user-info-area");
 
-    if (!btnLogin || !userInfoArea) return; 
+    if (!btnLogin || !userInfoArea) return;
 
     if (token && userInfoRaw && userInfoRaw !== "undefined" && userInfoRaw !== "null") {
         try {
             const user = JSON.parse(userInfoRaw);
             btnLogin.classList.add("hidden");
             userInfoArea.classList.remove("hidden");
-            
+
             const avatarEl = document.getElementById("user-avatar");
             const nameEl = document.getElementById("user-name");
-            
+
             if (avatarEl) avatarEl.src = user.picture || "https://api.dicebear.com/7.x/bottts/svg?seed=Felix";
             if (nameEl) nameEl.innerText = user.name || "Học viên";
 
@@ -495,7 +478,7 @@ function checkLoginStatus() {
             });
 
             loadStreakStatus();
-        } catch (e) { 
+        } catch (e) {
             console.error("Lỗi parse JSON user_info:", e);
             localStorage.removeItem('user_info');
             btnLogin.classList.remove("hidden");
@@ -511,7 +494,6 @@ function checkLoginStatus() {
 //! ==========================================
 //! CHUỖI HỌC TẬP (STREAK)
 //! ==========================================
-
 async function loadStreakStatus() {
     const token = getCleanToken();
     const badge = document.getElementById("streak-badge");
@@ -597,7 +579,7 @@ function logout() {
 function toggleAISidebar() {
     const sidebar = document.getElementById("ai-sidebar-panel");
     const floatBtn = document.querySelector(".ai-floating-btn");
-    
+
     if (sidebar) {
         sidebar.classList.toggle("open");
         if (floatBtn) {
@@ -610,14 +592,14 @@ async function loadSidebarLessons() {
     try {
         const response = await fetch(`${API_BASE}/api/lessons`);
         const matchedLessons = await response.json();
-        
+
         const menuContainer = document.getElementById("dynamic-menu-lessons");
         const exerciseContainer = document.getElementById("dynamic-menu-exercises");
         if (!menuContainer || !exerciseContainer) return;
-        
+
         if (!matchedLessons || matchedLessons.length === 0) {
-            menuContainer.innerHTML = `<li style="padding: 10px 20px; color: #93c5fd;">Không có bài học.</li>`;
-            exerciseContainer.innerHTML = `<li style="padding: 10px 20px; color: #93c5fd;">Không có bài tập.</li>`;
+            menuContainer.innerHTML = `<li class="menu-placeholder">Không có bài học.</li>`;
+            exerciseContainer.innerHTML = `<li class="menu-placeholder">Không có bài tập.</li>`;
             return;
         }
 
@@ -633,7 +615,7 @@ async function loadSidebarLessons() {
         exerciseContainer.innerHTML = exercises.map(lesson => `
             <li class="menu-item" data-id="${lesson.id}">
                 <a href="#" onclick="switchLessonView(${lesson.id}); return false;"><span class="menu-icon">📝</span> ${escapeHtml(lesson.title)} (${lesson.time_limit || 0}p)</a>
-            </li>   
+            </li>
         `).join('') || `<li class="menu-placeholder">Chưa có bài tập.</li>`;
 
     } catch (error) {
@@ -644,8 +626,6 @@ async function loadSidebarLessons() {
 //! ==========================================
 //! 3. QUẢN TRỊ BÀI HỌC (CRUD & UPLOAD FILE)
 //! ==========================================
-
-
 function showUploadForm(event) {
     if (event) {
         document.querySelectorAll('.menu-item').forEach(item => item.classList.remove('active'));
@@ -656,26 +636,31 @@ function showUploadForm(event) {
 
     closeSidebarExplicitly();
     const viewport = document.getElementById('lesson-viewport') || document.getElementById('adminPanelContent');
-    if(!viewport) return;
-    
+    if (!viewport) return;
+    viewport.classList.remove('bare-canvas');
+
     viewport.innerHTML = `
         <h1>➕ Đăng tải chuyên đề / Bài tập mới</h1>
-        <hr style="border:0; border-top: 1px solid #cbd5e1; margin-bottom:1.5rem;">
-        
-        <div id="uploadFormMessage" class="form-message" style="display:none; margin-bottom:1rem; padding:10px; border-radius:6px;"></div>
+        <hr class="themed-divider">
 
-        <div class="form-group" style="margin-bottom:1rem;">
+        <div id="uploadFormMessage" class="form-message" style="display:none; margin-bottom:1rem; padding:10px; border-radius:8px;"></div>
+
+        <div class="form-group">
             <label>Phân loại Upload *</label>
-            <div style="display:flex; gap:15px; margin-top:5px; flex-wrap: wrap;">
-                <label><input type="radio" name="lessonType" value="theory" checked onchange="document.getElementById('exercise-settings-block').style.display='none'"> 📚 Lý thuyết / Kiến thức</label>
-                <label><input type="radio" name="lessonType" value="exercise" onchange="document.getElementById('exercise-settings-block').style.display='block'"> 📝 Bài tập (Trích xuất câu hỏi & đáp án từ file)</label>
+            <div style="display:flex; gap:18px; margin-top:6px; flex-wrap: wrap; color:var(--text-main);">
+                <label style="display:inline-flex; align-items:center; gap:6px; cursor:pointer;">
+                    <input type="radio" name="lessonType" value="theory" checked onchange="document.getElementById('exercise-settings-block').style.display='none'"> 📚 Lý thuyết / Kiến thức
+                </label>
+                <label style="display:inline-flex; align-items:center; gap:6px; cursor:pointer;">
+                    <input type="radio" name="lessonType" value="exercise" onchange="document.getElementById('exercise-settings-block').style.display='block'"> 📝 Bài tập (Trích xuất câu hỏi & đáp án từ file)
+                </label>
             </div>
         </div>
 
-        <div id="exercise-settings-block" style="display:none; background:#eff6ff; padding:15px; border-radius:8px; border:1px solid #bfdbfe; margin-bottom:1.5rem;">
+        <div id="exercise-settings-block" style="display:none; background:var(--primary-soft); padding:15px; border-radius:12px; border:1px solid var(--primary-border); margin-bottom:1.5rem;">
             <div style="display:flex; gap:15px; flex-wrap: wrap;">
                 <div style="flex:2; min-width: 180px;">
-                    <label>Dạng bài trong file</label>
+                    <label class="custom-quiz-label">Dạng bài trong file</label>
                     <select id="upload-exercise-type" class="form-control">
                         <option value="mixed">Trắc nghiệm (4 đáp án / True-False)</option>
                         <option value="reading">Reading (Đoạn văn & Câu hỏi trắc nghiệm)</option>
@@ -683,21 +668,21 @@ function showUploadForm(event) {
                     </select>
                 </div>
                 <div style="flex:1; min-width: 140px;">
-                    <label>Thời gian làm bài (Phút)</label>
+                    <label class="custom-quiz-label">Thời gian làm bài (Phút)</label>
                     <input type="number" id="upload-time-limit" class="form-control" value="15" placeholder="VD: 15" min="1">
                 </div>
             </div>
-            <div style="margin-top: 10px; font-size: 0.82rem; color: #1e40af;">
+            <div style="margin-top: 10px; font-size: 0.82rem; color: var(--primary);">
                 💡 Hệ thống sẽ bóc tách nguyên văn toàn bộ câu hỏi và đáp án có sẵn trong file PDF/DOCX.
             </div>
         </div>
 
-        <div class="form-group" style="margin-bottom:1.5rem;">
+        <div class="form-group">
             <label>Chọn file đính kèm (Bắt buộc) *</label>
-            <input type="file" id="upload-file" accept=".pdf,.doc,.docx,.ppt,.pptx" style="max-width: 100%;">
-            <div id="fileSelectedPreview" style="margin-top:5px; color:#475569; font-size:0.85rem;"></div>
+            <input type="file" id="upload-file" class="form-control" accept=".pdf,.doc,.docx,.ppt,.pptx">
+            <div id="fileSelectedPreview" style="margin-top:6px; color:var(--text-muted); font-size:0.85rem;"></div>
         </div>
-        
+
         <button id="btnSubmitLesson" class="btn btn-success" style="padding:10px 18px;" onclick="submitSaveLesson(false)">🚀 Xác nhận lưu dữ liệu</button>
     `;
 
@@ -738,13 +723,13 @@ async function showEditForm(lessonId) {
                 <div class="form-group">
                     <label>Danh sách câu hỏi & Đáp án</label>
                     <div class="quiz-editor-toolbar">
-                        <span style="font-size: 0.85rem; color: #1e3a8a; font-weight: 600;">
+                        <span style="font-size: 0.85rem; color: var(--primary); font-weight: 600;">
                             Tích nút tròn bên trái để chọn đáp án đúng
                         </span>
                         <div style="display:flex; gap:6px; flex-wrap:wrap;">
                             <button type="button" class="btn btn-sm btn-primary" onclick="addQuizEditorItem('question')">+ Trắc nghiệm</button>
-                            <button type="button" class="btn btn-sm" style="background:#e9d5ff; color:#6b21a8;" onclick="addQuizEditorItem('writing')">+ Tự luận</button>
-                            <button type="button" class="btn btn-sm" style="background:#fde68a; color:#92400e;" onclick="addQuizEditorItem('passage')">+ Đoạn văn</button>
+                            <button type="button" class="btn btn-sm" style="background:rgba(168, 85, 247, 0.2); color:#a855f7;" onclick="addQuizEditorItem('writing')">+ Tự luận</button>
+                            <button type="button" class="btn btn-sm" style="background:var(--warning-soft); color:var(--warning);" onclick="addQuizEditorItem('passage')">+ Đoạn văn</button>
                         </div>
                     </div>
                     <div id="quiz-visual-editor-list"></div>
@@ -761,11 +746,11 @@ async function showEditForm(lessonId) {
 
         viewport.innerHTML = `
             <h1>✏️ Chỉnh sửa: ${escapeHtml(lesson.title)}</h1>
-            <hr style="border:0; border-top: 1px solid #cbd5e1; margin-bottom:1.5rem;">
-            
+            <hr class="themed-divider">
+
             <input type="hidden" id="edit-lesson-id" value="${lesson.id}">
             <input type="hidden" id="edit-lesson-type" value="${lesson.type || 'theory'}">
-            
+
             <div class="form-group">
                 <label>Tên bài học / Bài tập</label>
                 <input type="text" id="upload-title" class="form-control" value="${escapeHtml(lesson.title) || ''}">
@@ -775,12 +760,12 @@ async function showEditForm(lessonId) {
 
             <div class="form-group">
                 <label>Cập nhật file đính kèm (Bỏ trống nếu giữ file cũ)</label>
-                <input type="file" id="upload-file" accept=".pdf,.doc,.docx,.ppt,.pptx" style="max-width: 100%;">
+                <input type="file" id="upload-file" class="form-control" accept=".pdf,.doc,.docx,.ppt,.pptx">
             </div>
 
             <div style="display: flex; gap: 8px; flex-wrap: wrap;">
                 <button id="btnSubmitEdit" class="btn btn-success" onclick="submitSaveLesson(true)">💾 Cập nhật thay đổi</button>
-                <button class="btn" style="background:#cbd5e1;" onclick="switchLessonView('${lesson.id}')">Hủy bỏ</button>
+                <button class="btn btn-secondary" onclick="switchLessonView('${lesson.id}')">Hủy bỏ</button>
             </div>
         `;
 
@@ -798,7 +783,7 @@ function renderQuizEditorList() {
     if (!container) return;
 
     if (editingQuizItems.length === 0) {
-        container.innerHTML = `<div style="padding: 1.5rem; text-align:center; background:#fff; border-radius:8px; color:#64748b;">Chưa có câu hỏi nào. Nhấn nút bên trên để thêm.</div>`;
+        container.innerHTML = `<div class="themed-panel-box" style="text-align:center; color:var(--text-muted);">Chưa có câu hỏi nào. Nhấn nút bên trên để thêm.</div>`;
         return;
     }
 
@@ -829,15 +814,15 @@ function renderQuizEditorList() {
                         <button type="button" class="btn btn-sm btn-danger" onclick="removeQuizEditorItem(${idx})">🗑️ Xóa</button>
                     </div>
                     <div style="margin-bottom: 10px;">
-                        <label style="font-size:0.82rem; color:#475569;">Đề bài:</label>
+                        <label class="custom-quiz-label">Đề bài:</label>
                         <textarea class="form-control" rows="2" oninput="editingQuizItems[${idx}].question = this.value">${escapeHtml(item.question || '')}</textarea>
                     </div>
                     <div style="margin-bottom: 10px;">
-                        <label style="font-size:0.82rem; color:#16a34a;">Đáp án mẫu:</label>
-                        <input type="text" class="form-control" style="border-color:#86efac; background:#f0fdf4;" value="${escapeHtml(correctAns)}" oninput="editingQuizItems[${idx}].correct_answer = this.value">
+                        <label style="font-size:0.82rem; color:var(--success); font-weight:600;">Đáp án mẫu:</label>
+                        <input type="text" class="form-control" style="border-color:var(--success); background:var(--success-soft);" value="${escapeHtml(correctAns)}" oninput="editingQuizItems[${idx}].correct_answer = this.value">
                     </div>
                     <div>
-                        <label style="font-size:0.82rem; color:#475569;">Giải thích:</label>
+                        <label class="custom-quiz-label">Giải thích:</label>
                         <input type="text" class="form-control" value="${escapeHtml(item.explanation || '')}" oninput="editingQuizItems[${idx}].explanation = this.value">
                     </div>
                 </div>
@@ -861,15 +846,15 @@ function renderQuizEditorList() {
                     <button type="button" class="btn btn-sm btn-danger" onclick="removeQuizEditorItem(${idx})">🗑️ Xóa</button>
                 </div>
                 <div style="margin-bottom: 10px;">
-                    <label style="font-size:0.82rem; color:#475569;">Nội dung câu hỏi:</label>
+                    <label class="custom-quiz-label">Nội dung câu hỏi:</label>
                     <textarea class="form-control" rows="2" oninput="editingQuizItems[${idx}].question = this.value">${escapeHtml(item.question || '')}</textarea>
                 </div>
                 <div style="margin-bottom: 10px;">
-                    <label style="font-size:0.82rem; color:#475569;">Các lựa chọn (Tích chọn đáp án đúng):</label>
+                    <label class="custom-quiz-label">Các lựa chọn (Tích chọn đáp án đúng):</label>
                     ${optionsHtml}
                 </div>
                 <div>
-                    <label style="font-size:0.82rem; color:#475569;">Giải thích chi tiết:</label>
+                    <label class="custom-quiz-label">Giải thích chi tiết:</label>
                     <input type="text" class="form-control" value="${escapeHtml(item.explanation || '')}" oninput="editingQuizItems[${idx}].explanation = this.value">
                 </div>
             </div>
@@ -917,7 +902,6 @@ function removeQuizEditorItem(idx) {
     renderQuizEditorList();
 }
 
-
 async function submitSaveLesson(isEdit = false) {
     const token = getCleanToken();
     if (!token) return alert("Vui lòng đăng nhập tài khoản Admin!");
@@ -937,7 +921,7 @@ async function submitSaveLesson(isEdit = false) {
             showUploadFormMessage("⚠️ Vui lòng chọn file đính kèm.", true);
             return;
         }
-        title = file.name.split('.').slice(0, -1).join('.'); 
+        title = file.name.split('.').slice(0, -1).join('.');
         lessonType = document.querySelector('input[name="lessonType"]:checked')?.value || "theory";
         timeLimit = document.getElementById("upload-time-limit")?.value || 15;
     }
@@ -948,7 +932,7 @@ async function submitSaveLesson(isEdit = false) {
     formData.append("summary", "");
     formData.append("keywords", "");
     formData.append("lesson_type", lessonType);
-    
+
     if (lessonType === "exercise" && !isEdit) {
         formData.append("time_limit", timeLimit);
         formData.append("exercise_type", document.getElementById("upload-exercise-type")?.value || "mixed");
@@ -961,7 +945,7 @@ async function submitSaveLesson(isEdit = false) {
             formData.append("content", document.getElementById("edit-content")?.value || "");
         }
     }
-    
+
     if (file) formData.append("file", file);
 
     const btnId = isEdit ? "btnSubmitEdit" : "btnSubmitLesson";
@@ -1005,9 +989,9 @@ function showUploadFormMessage(text, isError) {
     if (!el) return;
     el.style.display = "block";
     el.textContent = text;
-    el.style.background = isError ? "#fef2f2" : "#f0fdf4";
-    el.style.color = isError ? "#ef4444" : "#16a34a";
-    el.style.border = `1px solid ${isError ? '#fca5a5' : '#86efac'}`;
+    el.style.background = isError ? "var(--danger-soft)" : "var(--success-soft)";
+    el.style.color = isError ? "var(--danger)" : "var(--success)";
+    el.style.border = `1px solid ${isError ? 'var(--danger)' : 'var(--success)'}`;
 }
 
 async function deleteLesson(lessonId) {
@@ -1033,13 +1017,9 @@ async function deleteLesson(lessonId) {
     }
 }
 
-
-
-
 //! ==========================================
 //! 4. SMART SEARCH
 //! ==========================================
-
 function speakEnglishWord(word) {
     if (!('speechSynthesis' in window) || !word) return;
     window.speechSynthesis.cancel();
@@ -1081,7 +1061,6 @@ async function smartSearch() {
 
         if (resData.type === "vocabulary") {
             const voc = resData.data;
-            // Tách các nghĩa đánh số 1. 2. 3. thành từng dòng gọn gàng
             const rawMeaning = String(voc.meaning || "");
             const meaningParts = rawMeaning.split(/(?=\b\d+\.\s)/).map(s => s.trim()).filter(Boolean);
             const meaningHtml = meaningParts.length > 1
@@ -1157,7 +1136,6 @@ async function smartSearch() {
     }
 }
 
-
 function formatAIResponse(rawResponse) {
     return typeof marked !== 'undefined' ? marked.parse(rawResponse) : rawResponse;
 }
@@ -1191,7 +1169,7 @@ async function sendChatMessage() {
         });
 
         if (response.status === 401) {
-            chatBox.innerHTML += `<div class="chat-bubble chat-ai" style="color:var(--danger, #ef4444)">❌ Token hết hạn. Vui lòng đăng nhập lại.</div>`;
+            chatBox.innerHTML += `<div class="chat-bubble chat-ai" style="color:var(--danger)">❌ Token hết hạn. Vui lòng đăng nhập lại.</div>`;
             return;
         }
 
@@ -1202,32 +1180,31 @@ async function sendChatMessage() {
         }
         handleStreakUpdate(data.streak);
     } catch (err) {
-        chatBox.innerHTML += `<div class="chat-bubble chat-ai" style="color:var(--danger, #ef4444)">❌ Lỗi kết nối AI Chat.</div>`;
+        chatBox.innerHTML += `<div class="chat-bubble chat-ai" style="color:var(--danger)">❌ Lỗi kết nối AI Chat.</div>`;
     }
 }
 
 //! ==========================================
 //! 6. THÔNG TIN HỌC VIÊN & LỊCH SỬ
 //! ==========================================
-
-
 async function showProfileView() {
     const userInfoRaw = localStorage.getItem('user_info');
     const token = getCleanToken();
     let user = null;
-    
+
     if (userInfoRaw && userInfoRaw !== "undefined" && userInfoRaw !== "null") {
-        try { user = JSON.parse(userInfoRaw); } catch(e){}
+        try { user = JSON.parse(userInfoRaw); } catch (e) {}
     }
 
     const viewport = document.getElementById('lesson-viewport');
     if (!viewport) return;
+    viewport.classList.remove('bare-canvas');
 
     if (!user || !token) {
         viewport.innerHTML = `
             <div style="text-align: center; padding: 3rem 1rem;">
                 <h2>🔑 Bạn chưa đăng nhập</h2>
-                <p style="color: #64748b;">Vui lòng đăng nhập để xem tiến độ làm bài.</p>
+                <p style="color: var(--text-muted);">Vui lòng đăng nhập để xem tiến độ làm bài.</p>
             </div>
         `;
         return;
@@ -1238,8 +1215,8 @@ async function showProfileView() {
 
     const isAdmin = user.email === 'hoangminhduc2009.bh@gmail.com' || user.role === 'admin';
     const roleText = isAdmin ? 'Quản trị viên' : 'Học viên Chính thức';
-    const roleBg = isAdmin ? '#fef3c7' : '#eff6ff';
-    const roleColor = isAdmin ? '#d97706' : '#3b82f6';
+    const roleBg = isAdmin ? 'var(--warning-soft)' : 'var(--primary-soft)';
+    const roleColor = isAdmin ? 'var(--warning)' : 'var(--primary)';
 
     viewport.innerHTML = `
         <div class="profile-container">
@@ -1247,39 +1224,39 @@ async function showProfileView() {
                 <img src="${user.picture || 'https://api.dicebear.com/7.x/bottts/svg?seed=Felix'}" referrerpolicy="no-referrer" style="width:72px; height:72px; border-radius:50%; border:3px solid ${roleColor}; object-fit: cover;">
                 <div>
                     <h1 style="margin:0; font-size:1.4rem;">${escapeHtml(user.name) || 'Học viên'}</h1>
-                    <p style="margin:4px 0; color:#475569; font-size:0.85rem; word-break: break-all;">${escapeHtml(user.email) || ''}</p>
-                    <span style="display:inline-block; background:${roleBg}; color:${roleColor}; padding:2px 8px; border-radius:4px; font-weight:600; font-size:0.8rem;">${roleText}</span>
+                    <p style="margin:4px 0; color:var(--text-muted); font-size:0.85rem; word-break: break-all;">${escapeHtml(user.email) || ''}</p>
+                    <span style="display:inline-block; background:${roleBg}; color:${roleColor}; padding:3px 10px; border-radius:6px; font-weight:700; font-size:0.8rem;">${roleText}</span>
                 </div>
             </div>
-            <hr style="border:0; border-top: 1px solid #cbd5e1; margin: 1.25rem 0;">
-            
-            <h3>📊 Tiến độ & Lịch sử làm bài</h3>
-            <div id="history-loading" style="color: #475569; margin-top: 10px;">Đang tải dữ liệu từ máy chủ...</div>
+            <hr class="themed-divider">
+
+            <h3 style="color:var(--text-main);">📊 Tiến độ & Lịch sử làm bài</h3>
+            <div id="history-loading" style="color: var(--text-muted); margin-top: 10px;">Đang tải dữ liệu từ máy chủ...</div>
             <div id="history-content" class="hidden">
-                <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap:10px; margin: 15px 0 25px 0;">
-                    <div style="background:#f8fafc; border:1px solid #e2e8f0; padding:0.85rem; border-radius:8px; text-align:center;">
-                        <div id="stat-total-quiz" style="font-size:1.5rem; font-weight:700; color:#3b82f6;">0</div>
-                        <div style="font-size:0.78rem; color:#64748b;">Bài đã làm</div>
+                <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap:12px; margin: 15px 0 25px 0;">
+                    <div class="home-stat-mini" style="padding:1rem;">
+                        <div id="stat-total-quiz" style="font-size:1.5rem; font-weight:800; color:var(--primary);">0</div>
+                        <div style="font-size:0.78rem; color:var(--text-muted);">Bài đã làm</div>
                     </div>
-                    <div style="background:#f8fafc; border:1px solid #e2e8f0; padding:0.85rem; border-radius:8px; text-align:center;">
-                        <div id="stat-total-questions" style="font-size:1.5rem; font-weight:700; color:#8b5cf6;">0</div>
-                        <div style="font-size:0.78rem; color:#64748b;">Tổng số câu</div>
+                    <div class="home-stat-mini" style="padding:1rem;">
+                        <div id="stat-total-questions" style="font-size:1.5rem; font-weight:800; color:#a855f7;">0</div>
+                        <div style="font-size:0.78rem; color:var(--text-muted);">Tổng số câu</div>
                     </div>
-                    <div style="background:#f8fafc; border:1px solid #e2e8f0; padding:0.85rem; border-radius:8px; text-align:center;">
-                        <div id="stat-avg-score" style="font-size:1.5rem; font-weight:700; color:#22c55e;">0%</div>
-                        <div style="font-size:0.78rem; color:#64748b;">Tỷ lệ đúng</div>
+                    <div class="home-stat-mini" style="padding:1rem;">
+                        <div id="stat-avg-score" style="font-size:1.5rem; font-weight:800; color:var(--success);">0%</div>
+                        <div style="font-size:0.78rem; color:var(--text-muted);">Tỷ lệ đúng</div>
                     </div>
                 </div>
 
-                <h4>📋 Chi tiết các lần nộp bài:</h4>
+                <h4 style="color:var(--text-main);">📋 Chi tiết các lần nộp bài:</h4>
                 <div style="overflow-x: auto;">
-                    <table style="width:100%; border-collapse: collapse; margin-top: 10px; background: white; border-radius: 8px; overflow: hidden; border: 1px solid #e2e8f0; min-width: 420px;">
+                    <table class="themed-table" style="margin-top: 10px; min-width: 420px;">
                         <thead>
-                            <tr style="background: #f1f5f9; text-align: left; font-size: 0.82rem; color: #64748b;">
-                                <th style="padding: 10px 12px;">Thời gian</th>
-                                <th style="padding: 10px 12px;">Chủ đề</th>
-                                <th style="padding: 10px 12px;">Kết quả</th>
-                                <th style="padding: 10px 12px;">Tỷ lệ</th>
+                            <tr>
+                                <th>Thời gian</th>
+                                <th>Chủ đề</th>
+                                <th>Kết quả</th>
+                                <th>Tỷ lệ</th>
                             </tr>
                         </thead>
                         <tbody id="history-table-body"></tbody>
@@ -1301,7 +1278,7 @@ async function showProfileView() {
         document.getElementById("history-content")?.classList.remove("hidden");
 
         if (historyList.length === 0) {
-            document.getElementById("history-content").innerHTML = `<p style="color:#475569;">Sếp chưa có lịch sử làm bài tập nào trên hệ thống.</p>`;
+            document.getElementById("history-content").innerHTML = `<p style="color:var(--text-muted);">Bạn chưa có lịch sử làm bài tập nào trên hệ thống.</p>`;
             return;
         }
 
@@ -1313,13 +1290,13 @@ async function showProfileView() {
             totalQuestions += item.total_questions;
             totalCorrect += item.correct_answers;
             const dateStr = new Date(item.created_at).toLocaleString('vi-VN');
-            
+
             tableRows += `
-                <tr style="border-bottom: 1px solid #e2e8f0; font-size: 0.85rem;">
-                    <td style="padding: 10px 12px; color: #64748b;">${dateStr}</td>
-                    <td style="padding: 10px 12px; font-weight: 600;">${escapeHtml(item.topic)}</td>
-                    <td style="padding: 10px 12px;">${item.correct_answers} / ${item.total_questions}</td>
-                    <td style="padding: 10px 12px; font-weight: 700; color: ${item.percentage >= 70 ? '#22c55e' : '#ef4444'}">${item.percentage}%</td>
+                <tr>
+                    <td style="color: var(--text-muted);">${dateStr}</td>
+                    <td style="font-weight: 600;">${escapeHtml(item.topic)}</td>
+                    <td>${item.correct_answers} / ${item.total_questions}</td>
+                    <td style="font-weight: 700; color: ${item.percentage >= 70 ? 'var(--success)' : 'var(--danger)'}">${item.percentage}%</td>
                 </tr>
             `;
         });
@@ -1339,7 +1316,6 @@ async function showProfileView() {
 //! ==========================================
 //! 7. FLASHCARD TỪ VỰNG
 //! ==========================================
-
 function flashcardPlaceholderStyle(word) {
     const colors = ["#3b82f6", "#8b5cf6", "#ec4899", "#f59e0b", "#16a34a", "#0ea5e9", "#ef4444"];
     const idx = (word || "?").charCodeAt(0) % colors.length;
@@ -1362,6 +1338,7 @@ async function showFlashcardView() {
 
     const viewport = document.getElementById('lesson-viewport');
     if (!viewport) return;
+    viewport.classList.remove('bare-canvas');
 
     viewport.innerHTML = `
         <h1>🗂️ Flashcard Từ vựng</h1>
@@ -1373,7 +1350,8 @@ async function showFlashcardView() {
             <div style="display: flex; gap: 8px; margin-bottom: 1rem; flex-wrap: wrap;">
                 <input type="text" id="flashcard-topic-input" class="form-control" style="flex: 1; min-width: 180px;" placeholder="Nhập chủ đề từ vựng..." onkeypress="if(event.key === 'Enter') generateFlashcards()">
                 <input type="number" id="flashcard-count-input" class="form-control" value="10" min="4" max="20" style="width: 85px;" title="Số lượng thẻ">
-                <button class="btn btn-primary" onclick="generateFlashcards()">🚀 Tạo Flashcard</button>
+                <button class="btn btn-primary" onclick="generateFlashcards()">🚀 Tạo bằng AI</button>
+                ${isCurrentUserAdmin() ? `<button class="btn btn-success" onclick="openFlashcardEditorModal(null)">➕ Thêm thẻ thủ công</button>` : ''}
             </div>
 
             <div id="flashcard-topics-bar" style="margin-bottom: 1.25rem;">
@@ -1408,8 +1386,7 @@ async function loadFlashcardTopics() {
         }
 
         chipsContainer.innerHTML = topics.map(t => `
-            <span onclick="loadFlashcardsByTopic('${t.topic.replace(/'/g, "\\'")}')" 
-                style="cursor:pointer; background:#eff6ff; color:var(--primary,#3b82f6); padding:5px 12px; border-radius:16px; font-size:0.8rem; font-weight:600; border:1px solid #bfdbfe;">
+            <span onclick="loadFlashcardsByTopic('${t.topic.replace(/'/g, "\\'")}')" class="quiz-topic-chip">
                 ${escapeHtml(t.topic)} (${t.total})
             </span>
         `).join('');
@@ -1430,7 +1407,7 @@ async function generateFlashcards() {
 
     const studyArea = document.getElementById("flashcard-study-area");
     if (studyArea) {
-        studyArea.innerHTML = `<div style="text-align:center; padding:3rem; color:var(--primary,#3b82f6);">🤖 AI đang biên soạn bộ flashcard "${escapeHtml(topic)}"...</div>`;
+        studyArea.innerHTML = `<div style="text-align:center; padding:3rem; color:var(--primary);">🤖 AI đang biên soạn bộ flashcard "${escapeHtml(topic)}"...</div>`;
     }
 
     try {
@@ -1460,7 +1437,7 @@ async function generateFlashcards() {
 async function loadFlashcardsByTopic(topic) {
     const studyArea = document.getElementById("flashcard-study-area");
     if (studyArea) {
-        studyArea.innerHTML = `<div style="text-align:center; padding:3rem; color:var(--primary,#3b82f6);">Đang tải bộ thẻ "${escapeHtml(topic)}"...</div>`;
+        studyArea.innerHTML = `<div style="text-align:center; padding:3rem; color:var(--primary);">Đang tải bộ thẻ "${escapeHtml(topic)}"...</div>`;
     }
     try {
         const response = await fetch(`${API_BASE}/api/flashcards?topic=${encodeURIComponent(topic)}`);
@@ -1497,14 +1474,26 @@ async function loadFlashcardProgressMap() {
 function renderFlashcardStudy(cards, topic) {
     currentFlashcards = cards;
     currentFlashcardTopic = topic;
-    currentFlashcardIndex = 0;
+    if (currentFlashcardIndex >= cards.length) currentFlashcardIndex = 0;
 
     const studyArea = document.getElementById("flashcard-study-area");
     if (!studyArea) return;
 
+    const adminToolbarHtml = isCurrentUserAdmin() ? `
+        <div style="display:flex; gap:6px; flex-wrap:wrap; margin-bottom:12px; padding:10px 12px; background:var(--bg-surface); border:1px solid var(--border-color); border-radius:10px; justify-content:space-between; align-items:center;">
+            <span style="font-size:0.8rem; font-weight:700; color:var(--warning);">👑 Quản trị bộ thẻ:</span>
+            <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                <button class="btn btn-sm btn-success" onclick="openFlashcardEditorModal(null)">➕ Thêm thẻ</button>
+                <button class="btn btn-sm" style="background:var(--warning); color:#fff;" onclick="openFlashcardEditorModal(currentFlashcards[currentFlashcardIndex])">✏️ Sửa thẻ này</button>
+                <button class="btn btn-sm btn-danger" onclick="deleteCurrentFlashcard()">🗑️ Xóa thẻ này</button>
+            </div>
+        </div>
+    ` : "";
+
     studyArea.innerHTML = `
+        ${adminToolbarHtml}
         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom: 0.75rem;">
-            <h3 style="margin:0; color: var(--primary, #3b82f6);">📖 ${escapeHtml(topic)}</h3>
+            <h3 style="margin:0; color: var(--primary);">📖 ${escapeHtml(topic)}</h3>
             <span id="flashcard-position" style="font-size:0.85rem; color:var(--text-muted); font-weight:600;"></span>
         </div>
         <div id="flashcard-progress-dots" style="display:flex; gap:4px; flex-wrap:wrap; margin-bottom:1rem;"></div>
@@ -1519,15 +1508,162 @@ function renderFlashcardStudy(cards, topic) {
         </div>
 
         <div class="flashcard-nav">
-            <button class="btn" style="background:#e2e8f0;" onclick="navigateFlashcard(-1)">⬅️ Trước</button>
+            <button class="btn btn-secondary" onclick="navigateFlashcard(-1)">⬅️ Trước</button>
             <button class="btn btn-danger" onclick="markCurrentFlashcard('learning')">❌ Chưa thuộc</button>
             <button class="btn btn-success" onclick="markCurrentFlashcard('known')">✅ Đã thuộc</button>
-            <button class="btn" style="background:#e2e8f0;" onclick="navigateFlashcard(1)">Tiếp ➡️</button>
+            <button class="btn btn-secondary" onclick="navigateFlashcard(1)">Tiếp ➡️</button>
         </div>
     `;
 
     renderCurrentFlashcardFace();
     renderFlashcardDots();
+}
+
+function openFlashcardEditorModal(card = null) {
+    if (!isCurrentUserAdmin()) return;
+    const isEdit = Boolean(card && card.id);
+    const defaultTopic = isEdit ? card.topic : (currentFlashcardTopic || document.getElementById("flashcard-topic-input")?.value.trim() || "");
+
+    const overlay = document.createElement("div");
+    overlay.className = "admin-modal-overlay";
+    overlay.id = "flashcard-editor-modal";
+    overlay.onclick = (e) => { if (e.target === overlay) overlay.remove(); };
+
+    overlay.innerHTML = `
+        <div class="admin-modal">
+            <div class="admin-modal-header">
+                <h3 style="margin:0; font-size:1.05rem;">${isEdit ? `✏️ Chỉnh sửa thẻ: ${escapeHtml(card.word)}` : '➕ Thêm thẻ Flashcard mới'}</h3>
+                <button class="close-sidebar-btn" onclick="document.getElementById('flashcard-editor-modal')?.remove()">✕</button>
+            </div>
+            <div class="admin-modal-body">
+                <div class="form-group">
+                    <label>Chủ đề (Topic) *</label>
+                    <input type="text" id="fc-edit-topic" class="form-control" value="${escapeHtml(defaultTopic)}" placeholder="VD: Environment, Animals...">
+                </div>
+                <div style="display:grid; grid-template-columns: 1.4fr 1fr 0.7fr; gap:10px; margin-bottom:1rem;">
+                    <div>
+                        <label class="custom-quiz-label">Từ vựng *</label>
+                        <input type="text" id="fc-edit-word" class="form-control" value="${escapeHtml(card?.word || '')}" placeholder="VD: sustainable">
+                    </div>
+                    <div>
+                        <label class="custom-quiz-label">Phiên âm IPA</label>
+                        <input type="text" id="fc-edit-phonetic" class="form-control" value="${escapeHtml(card?.phonetic || '')}" placeholder="/səˈsteɪ.nə.bəl/">
+                    </div>
+                    <div>
+                        <label class="custom-quiz-label">Từ loại</label>
+                        <input type="text" id="fc-edit-pos" class="form-control" value="${escapeHtml(card?.part_of_speech || '')}" placeholder="adj">
+                    </div>
+                </div>
+                <div class="form-group">
+                    <label>Nghĩa tiếng Việt *</label>
+                    <input type="text" id="fc-edit-meaning" class="form-control" value="${escapeHtml(card?.meaning || '')}" placeholder="VD: Bền vững, có thể duy trì lâu dài">
+                </div>
+                <div class="form-group">
+                    <label>Câu ví dụ tiếng Anh</label>
+                    <input type="text" id="fc-edit-ex-en" class="form-control" value="${escapeHtml(card?.example_en || '')}">
+                </div>
+                <div class="form-group">
+                    <label>Dịch nghĩa câu ví dụ</label>
+                    <input type="text" id="fc-edit-ex-vi" class="form-control" value="${escapeHtml(card?.example_vi || '')}">
+                </div>
+                <div class="form-group">
+                    <label>Link ảnh minh họa (Bỏ trống để tự lấy ảnh theo từ vựng)</label>
+                    <input type="text" id="fc-edit-img" class="form-control" value="${escapeHtml(card?.image_url || '')}" placeholder="https://...">
+                </div>
+                <div style="display:flex; justify-content:flex-end; gap:8px;">
+                    <button class="btn btn-secondary" onclick="document.getElementById('flashcard-editor-modal')?.remove()">Hủy</button>
+                    <button class="btn btn-success" id="btn-save-fc" onclick="saveFlashcardFromModal(${isEdit ? card.id : 'null'})">💾 Lưu thẻ</button>
+                </div>
+            </div>
+        </div>
+    `;
+    document.body.appendChild(overlay);
+}
+
+async function saveFlashcardFromModal(cardId) {
+    const token = getCleanToken();
+    const payload = {
+        topic: document.getElementById("fc-edit-topic")?.value.trim(),
+        word: document.getElementById("fc-edit-word")?.value.trim(),
+        phonetic: document.getElementById("fc-edit-phonetic")?.value.trim(),
+        part_of_speech: document.getElementById("fc-edit-pos")?.value.trim(),
+        meaning: document.getElementById("fc-edit-meaning")?.value.trim(),
+        example_en: document.getElementById("fc-edit-ex-en")?.value.trim(),
+        example_vi: document.getElementById("fc-edit-ex-vi")?.value.trim(),
+        image_url: document.getElementById("fc-edit-img")?.value.trim(),
+    };
+
+    if (!payload.topic || !payload.word || !payload.meaning) {
+        return alert("⚠️ Vui lòng nhập đầy đủ Chủ đề, Từ vựng và Nghĩa tiếng Việt!");
+    }
+
+    const btn = document.getElementById("btn-save-fc");
+    if (btn) { btn.disabled = true; btn.innerText = "Đang lưu..."; }
+
+    const isEdit = Boolean(cardId);
+    const url = isEdit ? `${API_BASE}/api/admin/flashcards/${cardId}` : `${API_BASE}/api/admin/flashcards`;
+    const method = isEdit ? 'PUT' : 'POST';
+
+    try {
+        const res = await fetch(url, {
+            method,
+            headers: {
+                'Content-Type': 'application/json',
+                'Authorization': `Bearer ${token}`
+            },
+            body: JSON.stringify(payload)
+        });
+
+        if (res.ok) {
+            document.getElementById("flashcard-editor-modal")?.remove();
+            await loadFlashcardTopics();
+            await loadFlashcardsByTopic(payload.topic);
+        } else {
+            const err = await res.json().catch(() => ({}));
+            alert(`❌ Lỗi: ${err.detail || 'Không thể lưu thẻ flashcard.'}`);
+        }
+    } catch (e) {
+        alert("❌ Lỗi kết nối máy chủ.");
+    } finally {
+        if (btn) { btn.disabled = false; btn.innerText = "💾 Lưu thẻ"; }
+    }
+}
+
+async function deleteCurrentFlashcard() {
+    if (!isCurrentUserAdmin()) return;
+    const card = currentFlashcards[currentFlashcardIndex];
+    if (!card) return;
+
+    if (!confirm(`Bạn có chắc chắn muốn xóa từ "${card.word}" khỏi bộ "${card.topic}" không?`)) return;
+
+    const token = getCleanToken();
+    try {
+        const res = await fetch(`${API_BASE}/api/admin/flashcards/${card.id}`, {
+            method: 'DELETE',
+            headers: { 'Authorization': `Bearer ${token}` }
+        });
+
+        if (res.ok) {
+            currentFlashcards.splice(currentFlashcardIndex, 1);
+            await loadFlashcardTopics();
+
+            if (currentFlashcards.length === 0) {
+                document.getElementById("flashcard-study-area").innerHTML = `
+                    <div style="text-align: center; color: var(--text-muted); padding: 2.5rem 1rem; background: var(--bg-surface); border-radius: 12px; border: 1px dashed var(--border-color);">
+                        Bộ thẻ này đã trống. Hãy chọn chủ đề khác hoặc thêm thẻ mới.
+                    </div>
+                `;
+            } else {
+                if (currentFlashcardIndex >= currentFlashcards.length) currentFlashcardIndex = 0;
+                renderFlashcardStudy(currentFlashcards, currentFlashcardTopic);
+            }
+        } else {
+            const err = await res.json().catch(() => ({}));
+            alert(`❌ Lỗi: ${err.detail || 'Không thể xóa thẻ.'}`);
+        }
+    } catch (e) {
+        alert("❌ Lỗi kết nối máy chủ.");
+    }
 }
 
 function renderCurrentFlashcardFace() {
@@ -1560,7 +1696,7 @@ function renderCurrentFlashcardFace() {
         <div class="flashcard-meaning">${escapeHtml(card.meaning) || ''}</div>
         <div class="flashcard-example">
             <div>📝 ${escapeHtml(card.example_en) || ''}</div>
-            <div style="color: var(--text-muted); font-style: italic;">${escapeHtml(card.example_vi) || ''}</div>
+            <div style="color: var(--text-muted); font-style: italic; margin-top:4px;">${escapeHtml(card.example_vi) || ''}</div>
         </div>
     `;
 }
@@ -1571,10 +1707,10 @@ function renderFlashcardDots() {
 
     dotsContainer.innerHTML = currentFlashcards.map((card, idx) => {
         const status = currentFlashcardProgress[card.id] || "new";
-        let color = "#cbd5e1";
-        if (status === "known") color = "#16a34a";
-        else if (status === "learning") color = "#f59e0b";
-        const activeStyle = idx === currentFlashcardIndex ? "outline: 2px solid var(--primary,#3b82f6); outline-offset: 1px;" : "";
+        let color = "var(--border-strong)";
+        if (status === "known") color = "var(--success)";
+        else if (status === "learning") color = "var(--warning)";
+        const activeStyle = idx === currentFlashcardIndex ? "outline: 2px solid var(--primary); outline-offset: 1px;" : "";
         return `<span onclick="jumpToFlashcard(${idx})" style="cursor:pointer; width:12px; height:12px; border-radius:50%; background:${color}; display:inline-block; ${activeStyle}"></span>`;
     }).join('');
 }
@@ -1630,24 +1766,19 @@ async function markCurrentFlashcard(status) {
 //! ==========================================
 //! 8. LÀM BÀI TẬP & CHẤM ĐIỂM
 //! ==========================================
-
-
-
 function renderExerciseLobby(lesson, viewport, isAdmin = false) {
     let quizList = [];
     try {
         quizList = JSON.parse(lesson.quiz_data || "[]");
         if (!Array.isArray(quizList)) quizList = [];
     } catch (e) {
-        viewport.innerHTML = `<p style="color:var(--danger, #ef4444);">❌ Lỗi dữ liệu bài tập hoặc đề chưa có câu hỏi.</p>`;
+        viewport.innerHTML = `<p style="color:var(--danger);">❌ Lỗi dữ liệu bài tập hoặc đề chưa có câu hỏi.</p>`;
         return;
     }
 
-    // Đếm chính xác số câu hỏi (bỏ qua thẻ đoạn văn đọc hiểu)
     const questionItems = quizList.filter(q => q.type !== 'passage');
     const totalQuestions = questionItems.length;
 
-    // Nhận diện cấu trúc dạng câu hỏi có trong đề
     const hasPassage = quizList.some(q => q.type === 'passage');
     const hasWriting = questionItems.some(q => q.type === 'writing' || !Array.isArray(q.options));
     const hasMCQ = questionItems.some(q => q.type !== 'writing' && Array.isArray(q.options));
@@ -1666,14 +1797,13 @@ function renderExerciseLobby(lesson, viewport, isAdmin = false) {
         ? escapeHtml(lesson.summary)
         : `Bài kiểm tra gồm <b>${totalQuestions} câu hỏi</b> (${structureText}). Hãy đọc kỹ yêu cầu từng câu trước khi chọn hoặc nhập đáp án.`;
 
-    // Lưu tạm thông tin đề để khởi chạy khi bấm nút Bắt đầu
     pendingExerciseSession = { lesson, isAdmin };
 
     let adminQuickBar = "";
     if (isAdmin) {
         adminQuickBar = `
             <div style="display:flex; justify-content:flex-end; gap:8px; margin-bottom:12px; flex-wrap:wrap;">
-                <button class="btn btn-sm" style="background:#eab308; color:#fff;" onclick="showEditForm(${lesson.id})">✏️ Sửa đề & đáp án</button>
+                <button class="btn btn-sm" style="background:var(--warning); color:#fff;" onclick="showEditForm(${lesson.id})">✏️ Sửa đề & đáp án</button>
                 <button class="btn btn-sm btn-danger" onclick="deleteLesson(${lesson.id})">🗑️ Xóa đề</button>
             </div>
         `;
@@ -1708,7 +1838,7 @@ function renderExerciseLobby(lesson, viewport, isAdmin = false) {
                 </div>
 
                 <div class="exam-lobby-info">
-                    <div style="font-weight:700; color:#1e3a8a; margin-bottom:4px;">📌 Nội dung & Hướng dẫn:</div>
+                    <div style="font-weight:700; color:var(--primary); margin-bottom:4px;">📌 Nội dung & Hướng dẫn:</div>
                     <div>${descriptionText}</div>
                 </div>
 
@@ -1722,7 +1852,7 @@ function renderExerciseLobby(lesson, viewport, isAdmin = false) {
                     <button class="btn-start-exam" onclick="startSavedExercise()">
                         🚀 Bắt đầu làm bài
                     </button>
-                    <button class="btn" style="background:#e2e8f0; color:#334155; width:100%;" onclick="switchLessonView('all')">
+                    <button class="btn btn-secondary" style="width:100%;" onclick="switchLessonView('all')">
                         ← Quay lại danh sách bài học
                     </button>
                 </div>
@@ -1750,23 +1880,35 @@ function showCustomQuizView(event) {
 
     const viewport = document.getElementById('lesson-viewport');
     if (!viewport) return;
+    viewport.classList.remove('bare-canvas');
+
+    const suggestedTopics = [
+        "Thì động từ (Tenses)",
+        "Câu bị động (Passive Voice)",
+        "Mệnh đề quan hệ",
+        "Cụm động từ (Phrasal Verbs)",
+        "Giới từ & Liên từ"
+    ];
 
     viewport.innerHTML = `
-        <div style="max-width: 720px; margin: 0 auto;">
-            <h1>✨ Tự tạo bài tập luyện tập với AI</h1>
-            <p style="color: var(--text-muted); font-size: 0.9rem; margin-bottom: 1.5rem;">
-                Nhập chủ đề ngữ pháp hoặc từ vựng bạn muốn ôn tập, AI sẽ thiết kế đề trắc nghiệm kèm giải thích chi tiết ngay lập tức.
-            </p>
+        <div class="custom-quiz-container">
+            <div class="custom-quiz-header">
+                <span class="custom-quiz-badge">✨ AI WORKOUT GENERATOR</span>
+                <h1>Tự tạo bài tập luyện tập với AI</h1>
+                <p>Nhập chủ đề ngữ pháp hoặc từ vựng bạn muốn ôn tập, AI sẽ thiết kế đề trắc nghiệm chuẩn cấu trúc kèm giải thích chi tiết.</p>
+            </div>
 
-            <div style="background: #f8fafc; border: 1px solid var(--border-color); border-radius: var(--radius-lg); padding: 1.5rem;">
+            <div class="custom-quiz-card">
                 <div class="form-group">
-                    <label>Chủ đề muốn luyện tập *</label>
-                    <input type="text" id="custom-quiz-topic" class="form-control" placeholder="VD: Câu điều kiện loại 1, 2, 3 / Thì hiện tại hoàn thành / Từ vựng Unit 5...">
+                    <label for="custom-quiz-topic">Chủ đề muốn luyện tập <span style="color: var(--danger);">*</span></label>
+                    <input type="text" id="custom-quiz-topic" class="form-control"
+                        placeholder="VD: Câu điều kiện loại 1, 2, 3 / Thì hiện tại hoàn thành / Từ vựng Unit 5..."
+                        onkeypress="if(event.key === 'Enter') generateAndStartCustomQuiz()">
                 </div>
 
-                <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; margin-bottom: 1.25rem;">
+                <div class="custom-quiz-grid">
                     <div>
-                        <label style="display:block; font-weight:600; font-size:0.88rem; margin-bottom:6px; color:var(--text-secondary);">Trình độ mục tiêu</label>
+                        <label class="custom-quiz-label" for="custom-quiz-level">Trình độ mục tiêu</label>
                         <select id="custom-quiz-level" class="form-control">
                             <option value="Cơ bản (A2 - B1)">Cơ bản (A2 - B1)</option>
                             <option value="Ôn thi THPT Quốc Gia (B1 - B2)" selected>Ôn thi THPT Quốc Gia (B1 - B2)</option>
@@ -1774,7 +1916,7 @@ function showCustomQuizView(event) {
                         </select>
                     </div>
                     <div>
-                        <label style="display:block; font-weight:600; font-size:0.88rem; margin-bottom:6px; color:var(--text-secondary);">Số lượng câu hỏi</label>
+                        <label class="custom-quiz-label" for="custom-quiz-count">Số lượng câu hỏi</label>
                         <select id="custom-quiz-count" class="form-control">
                             <option value="5">5 câu (Luyện nhanh 5 phút)</option>
                             <option value="10" selected>10 câu (Tiêu chuẩn 10 phút)</option>
@@ -1783,16 +1925,18 @@ function showCustomQuizView(event) {
                     </div>
                 </div>
 
-                <div style="margin-bottom: 1.25rem;">
-                    <div style="font-size: 0.8rem; color: var(--text-muted); margin-bottom: 6px;">💡 Gợi ý chủ đề phổ biến:</div>
-                    <div style="display: flex; gap: 6px; flex-wrap: wrap;">
-                        ${["Thì động từ (Tenses)", "Câu bị động (Passive Voice)", "Mệnh đề quan hệ", "Cụm động từ (Phrasal Verbs)", "Giới từ & Liên từ"].map(tag => `
-                            <span onclick="document.getElementById('custom-quiz-topic').value='${tag}'" style="cursor:pointer; background:#fff; border:1px solid var(--primary-border); color:var(--primary); padding:4px 10px; border-radius:999px; font-size:0.78rem; font-weight:600;">+ ${tag}</span>
+                <div class="custom-quiz-suggestions">
+                    <div class="custom-quiz-suggest-title">💡 Gợi ý chủ đề phổ biến:</div>
+                    <div class="custom-quiz-chips">
+                        ${suggestedTopics.map(tag => `
+                            <button type="button" class="quiz-topic-chip" onclick="document.getElementById('custom-quiz-topic').value='${tag}'">
+                                + ${tag}
+                            </button>
                         `).join('')}
                     </div>
                 </div>
 
-                <button id="btn-generate-custom-quiz" class="btn btn-primary" style="width:100%; padding: 0.8rem; font-size: 0.95rem;" onclick="generateAndStartCustomQuiz()">
+                <button id="btn-generate-custom-quiz" class="btn btn-primary custom-quiz-submit" onclick="generateAndStartCustomQuiz()">
                     🚀 Tạo đề & Bắt đầu làm bài
                 </button>
             </div>
@@ -1856,7 +2000,7 @@ function renderSavedExercise(lesson, viewport, isAdmin = false) {
     let quizList = [];
     try {
         quizList = JSON.parse(lesson.quiz_data);
-    } catch(e) {
+    } catch (e) {
         viewport.innerHTML = `<p style="color:var(--danger)">Lỗi tải dữ liệu bài tập hoặc bài tập trống.</p>`;
         return;
     }
@@ -1867,7 +2011,7 @@ function renderSavedExercise(lesson, viewport, isAdmin = false) {
     if (isAdmin && lesson.id) {
         adminActionsHtml = `
             <div style="display: flex; gap: 6px; flex-shrink: 0;">
-                <button class="btn btn-sm" style="background:#eab308; color:#fff;" onclick="showEditForm(${lesson.id})">✏️ Sửa đề</button>
+                <button class="btn btn-sm" style="background:var(--warning); color:#fff;" onclick="showEditForm(${lesson.id})">✏️ Sửa đề</button>
                 <button class="btn btn-sm btn-danger" onclick="deleteLesson(${lesson.id})">🗑️ Xóa</button>
             </div>
         `;
@@ -1898,14 +2042,14 @@ function renderSavedExercise(lesson, viewport, isAdmin = false) {
                 ${paletteDotsHtml}
             </div>
         </div>
-        
+
         <div id="exercise-container" data-topic="${escapeHtml(lesson.title)}"></div>
-        
+
         <div style="display:flex; gap:10px; margin-top:20px; flex-wrap:wrap;">
             <button id="btn-submit-exercise" class="btn btn-success" style="flex:1; padding:13px; font-size:0.95rem;" onclick="submitExercise()">
                 ✅ Nộp bài, Lưu điểm & Xem giải thích
             </button>
-            <button class="btn" style="background:#e2e8f0; color:var(--text-main); padding:13px 18px;" onclick="switchLessonView('all')">
+            <button class="btn btn-secondary" style="padding:13px 18px;" onclick="switchLessonView('all')">
                 Thoát
             </button>
         </div>
@@ -1928,11 +2072,11 @@ function renderSavedExercise(lesson, viewport, isAdmin = false) {
     };
 
     quizList.forEach((q) => {
-        const card = document.createElement("div"); 
+        const card = document.createElement("div");
         card.className = "quiz-card";
 
         if (q.type === 'passage') {
-            card.style.background = "#f8fafc";
+            card.style.background = "var(--bg-subtle)";
             card.innerHTML = `<div style="font-weight:700; color:var(--primary); margin-bottom:8px;">📖 Đoạn văn đọc hiểu</div><p style="white-space: pre-wrap; line-height: 1.65; margin:0; color:var(--text-main);">${escapeHtml(q.content)}</p>`;
             card.dataset.type = 'passage';
             container.appendChild(card);
@@ -1966,8 +2110,8 @@ function renderSavedExercise(lesson, viewport, isAdmin = false) {
             card.appendChild(textarea);
         } else {
             q.options.forEach(opt => {
-                const btn = document.createElement("button"); 
-                btn.className = "quiz-opt"; 
+                const btn = document.createElement("button");
+                btn.className = "quiz-opt";
                 btn.innerText = opt;
                 btn.onclick = () => {
                     card.querySelectorAll(".quiz-opt").forEach(o => o.classList.remove("selected"));
@@ -1979,14 +2123,14 @@ function renderSavedExercise(lesson, viewport, isAdmin = false) {
             });
         }
 
-        const ansBox = document.createElement("div"); 
+        const ansBox = document.createElement("div");
         ansBox.className = "quiz-ans-box hidden";
-        card.appendChild(ansBox); 
+        card.appendChild(ansBox);
 
         if (isAdmin) {
             const adminAnsBox = document.createElement("div");
-            adminAnsBox.style.cssText = "margin-top:10px; padding:10px; background:#fffbeb; border:1px dashed #f59e0b; border-radius:8px;";
-            adminAnsBox.innerHTML = `<span style="color:#d97706; font-size:0.82rem; font-weight:700;">[Admin] Đáp án:</span> <span style="font-size:0.88rem;">${escapeHtml(q.correct_answer || q.answer)}</span>`;
+            adminAnsBox.className = "admin-answer-hint";
+            adminAnsBox.innerHTML = `<span style="color:var(--warning); font-size:0.82rem; font-weight:700;">[Admin] Đáp án:</span> <span style="font-size:0.88rem;">${escapeHtml(q.correct_answer || q.answer)}</span>`;
             card.appendChild(adminAnsBox);
         }
 
@@ -2011,36 +2155,51 @@ function renderSavedExercise(lesson, viewport, isAdmin = false) {
     }
 }
 
-window.submitExercise = async function() {
-    if (exerciseTimerInterval){
+window.submitExercise = async function () {
+    if (exerciseTimerInterval) {
         clearInterval(exerciseTimerInterval);
+    }
 
-        const timerbanner = document.getElementById("exercise-timer-banner");
-
-        if (timerbanner){
-            timerbanner.style.background = "#f0fdf4"; // Đổi màu xanh lá
-            timerbanner.style.color = "#16a34a";
-            timerbanner.style.borderColor = "#86efac";
-            timerbanner.innerHTML = "✅ Đã nộp bài";
-        }
+    const timerbanner = document.getElementById("exercise-timer-banner");
+    if (timerbanner) {
+        timerbanner.style.background = "var(--success-soft)";
+        timerbanner.style.color = "var(--success)";
+        timerbanner.style.borderColor = "var(--success)";
+        timerbanner.innerHTML = "✅ Đã nộp bài";
     }
 
     const token = getCleanToken();
-    if (!token) return alert("Sếp cần đăng nhập để lưu điểm bài làm!");
+    if (!token) return alert("Bạn cần đăng nhập để lưu điểm bài làm!");
 
     const container = document.getElementById("exercise-container");
     const topic = container ? container.dataset.topic : "Bài tập rèn luyện";
-    
+
     const cards = document.querySelectorAll("#exercise-container .quiz-card");
     let totalQuestions = 0;
     let correctCount = 0;
 
-    const qDot = document.getElementById(`q-dot-${card.dataset.qNum}`);
+    cards.forEach((card) => {
+        if (card.dataset.type === 'passage') return;
+        totalQuestions++;
+
+        const userAns = (card.dataset.userAnswer || "").trim();
+        const correctAns = (card.dataset.correctAnswer || "").trim();
+        const explanation = card.dataset.explanation || "";
+        const ansBox = card.querySelector(".quiz-ans-box");
+        const qDot = document.getElementById(`q-dot-${card.dataset.qNum}`);
+
+        card.querySelectorAll(".quiz-opt").forEach(btn => btn.disabled = true);
+        const ta = card.querySelector("textarea");
+        if (ta) ta.disabled = true;
+
+        if (ansBox) ansBox.classList.remove("hidden");
 
         if (card.dataset.type === 'writing' || !card.querySelector('.quiz-opt')) {
-            card.style.border = "2px solid #f59e0b"; 
-            ansBox.style.color = "#d97706";
-            ansBox.innerHTML = `<strong>Tự luận / Viết: Vui lòng tự đối chiếu kết quả</strong><br>Câu trả lời của bạn: <em>${escapeHtml(userAns)}</em><br><strong>Gợi ý: ${escapeHtml(correctAns)}</strong><br><span style="color:#64748b; font-size:0.85rem;">💡 ${escapeHtml(explanation)}</span>`;
+            card.style.border = "2px solid var(--warning)";
+            if (ansBox) {
+                ansBox.style.color = "var(--warning)";
+                ansBox.innerHTML = `<strong>Tự luận / Viết: Vui lòng tự đối chiếu kết quả</strong><br>Câu trả lời của bạn: <em>${escapeHtml(userAns)}</em><br><strong>Gợi ý: ${escapeHtml(correctAns)}</strong><br><span style="color:var(--text-muted); font-size:0.85rem;">💡 ${escapeHtml(explanation)}</span>`;
+            }
             if (userAns.length > 2) {
                 correctCount++;
                 qDot?.classList.add("correct");
@@ -2048,26 +2207,31 @@ window.submitExercise = async function() {
         } else {
             if (userAns && userAns.toLowerCase() === correctAns.toLowerCase()) {
                 correctCount++;
-                card.style.border = "2px solid #22c55e"; 
-                ansBox.style.color = "#16a34a";
-                ansBox.innerHTML = `<strong>✅ Chính xác!</strong><br><span style="color:#64748b; font-size:0.85rem;">💡 ${escapeHtml(explanation)}</span>`;
+                card.style.border = "2px solid var(--success)";
+                if (ansBox) {
+                    ansBox.style.color = "var(--success)";
+                    ansBox.innerHTML = `<strong>✅ Chính xác!</strong><br><span style="color:var(--text-muted); font-size:0.85rem;">💡 ${escapeHtml(explanation)}</span>`;
+                }
                 qDot?.classList.add("correct");
             } else {
-                card.style.border = "2px solid #ef4444";
-                ansBox.style.color = "#dc2626";
-                ansBox.innerHTML = `<strong>❌ Sai! Đáp án đúng là: ${escapeHtml(correctAns)}</strong><br><span style="color:#64748b; font-size:0.85rem;">💡 ${escapeHtml(explanation)}</span>`;
+                card.style.border = "2px solid var(--danger)";
+                if (ansBox) {
+                    ansBox.style.color = "var(--danger)";
+                    ansBox.innerHTML = `<strong>❌ Sai! Đáp án đúng là: ${escapeHtml(correctAns)}</strong><br><span style="color:var(--text-muted); font-size:0.85rem;">💡 ${escapeHtml(explanation)}</span>`;
+                }
                 qDot?.classList.add("wrong");
             }
         }
+    });
 
     if (totalQuestions === 0) return alert("Không có câu hỏi nào để nộp!");
 
     const percentage = Math.round((correctCount / totalQuestions) * 100);
-    
+
     try {
         const response = await fetch(`${API_BASE}/api/ai/quiz/score`, {
             method: 'POST',
-            headers: { 
+            headers: {
                 'Content-Type': 'application/json',
                 'Authorization': `Bearer ${token}`
             },
@@ -2082,8 +2246,8 @@ window.submitExercise = async function() {
 
         if (response.ok) {
             const resultData = await response.json();
-            alert(`🎉 Lưu kết quả thành công! Sếp đạt ${correctCount}/${totalQuestions} câu (${percentage}%).`);
-            
+            alert(`🎉 Lưu kết quả thành công! Bạn đạt ${correctCount}/${totalQuestions} câu (${percentage}%).`);
+
             const submitBtn = document.getElementById("btn-submit-exercise");
             if (submitBtn) submitBtn.disabled = true;
 
@@ -2100,11 +2264,9 @@ window.submitExercise = async function() {
     }
 };
 
-
 //! ==========================================
 //! 9. QUẢN TRỊ NGƯỜI DÙNG (CHỈ DÀNH CHO ADMIN)
 //! ==========================================
-
 let allAdminUsersList = [];
 
 function isCurrentUserAdmin() {
@@ -2133,6 +2295,7 @@ async function showAdminUsersView(event) {
     closeSidebarExplicitly();
     const viewport = document.getElementById('lesson-viewport');
     if (!viewport) return;
+    viewport.classList.remove('bare-canvas');
 
     viewport.innerHTML = `
         <div class="admin-users-header">
@@ -2144,8 +2307,8 @@ async function showAdminUsersView(event) {
             </div>
             <input type="text" id="admin-user-search" class="admin-search-input" placeholder="🔍 Tìm tên hoặc email..." oninput="filterAdminUsers()">
         </div>
-        <hr style="border:0; border-top: 1px solid #cbd5e1; margin-bottom: 1.25rem;">
-        
+        <hr class="themed-divider">
+
         <div id="admin-users-container">
             <div style="text-align:center; padding: 2rem; color: var(--text-muted);">Đang tải danh sách người dùng từ máy chủ...</div>
         </div>
@@ -2173,7 +2336,7 @@ async function fetchAndRenderAdminUsers() {
         renderAdminUsersTable(allAdminUsersList);
     } catch (err) {
         console.error("Lỗi tải danh sách user:", err);
-        container.innerHTML = `<div style="color: var(--danger); padding: 1rem; background: #fef2f2; border-radius: 8px; border: 1px solid #fca5a5;">❌ ${escapeHtml(err.message)}</div>`;
+        container.innerHTML = `<div style="color: var(--danger); padding: 1rem; background: var(--danger-soft); border-radius: 8px; border: 1px solid var(--danger);">❌ ${escapeHtml(err.message)}</div>`;
     }
 }
 
@@ -2183,8 +2346,8 @@ function filterAdminUsers() {
         renderAdminUsersTable(allAdminUsersList);
         return;
     }
-    const filtered = allAdminUsersList.filter(u => 
-        (u.name || "").toLowerCase().includes(keyword) || 
+    const filtered = allAdminUsersList.filter(u =>
+        (u.name || "").toLowerCase().includes(keyword) ||
         (u.email || "").toLowerCase().includes(keyword)
     );
     renderAdminUsersTable(filtered);
@@ -2195,12 +2358,12 @@ function renderAdminUsersTable(users) {
     if (!container) return;
 
     if (!users || users.length === 0) {
-        container.innerHTML = `<div style="text-align:center; padding: 2rem; color: var(--text-muted); background: var(--bg-surface); border-radius: 8px; border: 1px solid var(--border-color);">Không tìm thấy người dùng nào.</div>`;
+        container.innerHTML = `<div class="themed-panel-box" style="text-align:center; color: var(--text-muted);">Không tìm thấy người dùng nào.</div>`;
         return;
     }
 
     const currentUserEmail = (() => {
-        try { return JSON.parse(localStorage.getItem('user_info')).email; } catch(e) { return ""; }
+        try { return JSON.parse(localStorage.getItem('user_info')).email; } catch (e) { return ""; }
     })();
 
     let rowsHtml = users.map(u => {
@@ -2208,33 +2371,32 @@ function renderAdminUsersTable(users) {
         const isAdminRole = isSuperAdmin || u.role === 'admin';
         const isSelf = u.email === currentUserEmail;
 
-        const roleBadge = isAdminRole 
-            ? `<span class="role-badge role-admin">👑 Admin</span>` 
+        const roleBadge = isAdminRole
+            ? `<span class="role-badge role-admin">👑 Admin</span>`
             : `<span class="role-badge role-student">🎓 Học viên</span>`;
 
         const nextRole = isAdminRole ? 'student' : 'admin';
         const roleBtnText = isAdminRole ? '⬇️ Hạ quyền' : '⬆️ Nâng Admin';
-        const roleBtnColor = isAdminRole ? 'background:#f59e0b; color:#fff;' : 'background:#3b82f6; color:#fff;';
+        const roleBtnColor = isAdminRole ? 'background:var(--warning); color:#fff;' : 'background:var(--primary); color:#fff;';
 
-        //! Không cho phép tự xóa/hạ quyền chính mình hoặc đụng vào Super Admin
         const disableModify = isSuperAdmin || isSelf;
 
         return `
             <tr>
                 <td data-label="Học viên">
                     <div style="display:flex; align-items:center; gap:10px;">
-                        <img src="${u.picture || 'https://api.dicebear.com/7.x/bottts/svg?seed=Felix'}" referrerpolicy="no-referrer" style="width:36px; height:36px; border-radius:50%; object-fit:cover; border:1px solid #cbd5e1;">
+                        <img src="${u.picture || 'https://api.dicebear.com/7.x/bottts/svg?seed=Felix'}" referrerpolicy="no-referrer" style="width:36px; height:36px; border-radius:50%; object-fit:cover; border:1px solid var(--border-color);">
                         <div style="text-align:left;">
-                            <div style="font-weight:600; color:#0f172a;">${escapeHtml(u.name || 'Học viên')}</div>
-                            <div style="font-size:0.78rem; color:#64748b; word-break:break-all;">${escapeHtml(u.email)}</div>
+                            <div style="font-weight:600; color:var(--text-main);">${escapeHtml(u.name || 'Học viên')}</div>
+                            <div style="font-size:0.78rem; color:var(--text-muted); word-break:break-all;">${escapeHtml(u.email)}</div>
                         </div>
                     </div>
                 </td>
                 <td data-label="Vai trò">${roleBadge}</td>
                 <td data-label="Chuỗi / Điểm TB">
-                    <span style="font-weight:600; color:#c2410c;">🔥 ${u.current_streak || 0}</span>
-                    <span style="margin: 0 4px; color:#cbd5e1;">|</span>
-                    <span style="font-weight:600; color:#16a34a;">🎯 ${u.avg_score != null ? u.avg_score + '%' : 'Chưa làm bài'}</span>
+                    <span style="font-weight:600; color:var(--warning);">🔥 ${u.current_streak || 0}</span>
+                    <span style="margin: 0 4px; color:var(--border-strong);">|</span>
+                    <span style="font-weight:600; color:var(--success);">🎯 ${u.avg_score != null ? u.avg_score + '%' : 'Chưa làm bài'}</span>
                 </td>
                 <td data-label="Thao tác">
                     <div class="admin-action-group">
@@ -2248,7 +2410,7 @@ function renderAdminUsersTable(users) {
                             <button class="btn btn-sm btn-danger" onclick="deleteUserAccount(${u.id}, '${escapeHtml(u.email).replace(/'/g, "\\'")}')">
                                 🗑️ Xóa
                             </button>
-                        ` : `<span style="font-size:0.75rem; color:#94a3b8; padding: 4px 6px;">(Mặc định)</span>`}
+                        ` : `<span style="font-size:0.75rem; color:var(--text-muted); padding: 4px 6px;">(Mặc định)</span>`}
                     </div>
                 </td>
             </tr>
@@ -2272,12 +2434,8 @@ function renderAdminUsersTable(users) {
     `;
 }
 
-//? Xem chi tiết bảng điểm của 1 người dùng
-
 async function viewUserScoresModal(userId, userName) {
     const token = getCleanToken();
-    
-    //! Tạo khung Modal
 
     const modalOverlay = document.createElement("div");
     modalOverlay.className = "admin-modal-overlay";
@@ -2287,11 +2445,11 @@ async function viewUserScoresModal(userId, userName) {
     modalOverlay.innerHTML = `
         <div class="admin-modal">
             <div class="admin-modal-header">
-                <h3 style="margin:0; font-size:1.05rem; color:#0f172a;">📊 Bảng điểm: ${escapeHtml(userName)}</h3>
+                <h3 style="margin:0; font-size:1.05rem; color:var(--text-main);">📊 Bảng điểm: ${escapeHtml(userName)}</h3>
                 <button class="close-sidebar-btn" onclick="document.getElementById('admin-score-modal')?.remove()">✕</button>
             </div>
             <div class="admin-modal-body" id="admin-modal-score-content">
-                <div style="text-align:center; padding:2rem; color:#64748b;">Đang tải lịch sử làm bài...</div>
+                <div style="text-align:center; padding:2rem; color:var(--text-muted);">Đang tải lịch sử làm bài...</div>
             </div>
         </div>
     `;
@@ -2308,7 +2466,7 @@ async function viewUserScoresModal(userId, userName) {
 
         const scores = await response.json();
         if (!scores || scores.length === 0) {
-            contentBox.innerHTML = `<div style="text-align:center; padding:2rem; color:#64748b;">Học viên này chưa làm bài kiểm tra nào.</div>`;
+            contentBox.innerHTML = `<div style="text-align:center; padding:2rem; color:var(--text-muted);">Học viên này chưa làm bài kiểm tra nào.</div>`;
             return;
         }
 
@@ -2318,11 +2476,11 @@ async function viewUserScoresModal(userId, userName) {
             totalC += Number(s.correct_answers || 0);
             const dateStr = s.created_at ? new Date(s.created_at).toLocaleString('vi-VN') : '';
             return `
-                <tr style="border-bottom:1px solid #e2e8f0; font-size:0.85rem;">
-                    <td style="padding:8px 10px; color:#64748b;">${dateStr}</td>
-                    <td style="padding:8px 10px; font-weight:600;">${escapeHtml(s.topic)}</td>
-                    <td style="padding:8px 10px;">${s.correct_answers}/${s.total_questions}</td>
-                    <td style="padding:8px 10px; font-weight:700; color:${s.percentage >= 70 ? '#16a34a' : '#ef4444'};">${s.percentage}%</td>
+                <tr>
+                    <td style="color:var(--text-muted);">${dateStr}</td>
+                    <td style="font-weight:600;">${escapeHtml(s.topic)}</td>
+                    <td>${s.correct_answers}/${s.total_questions}</td>
+                    <td style="font-weight:700; color:${s.percentage >= 70 ? 'var(--success)' : 'var(--danger)'};">${s.percentage}%</td>
                 </tr>
             `;
         }).join('');
@@ -2331,23 +2489,23 @@ async function viewUserScoresModal(userId, userName) {
 
         contentBox.innerHTML = `
             <div style="display:flex; gap:10px; margin-bottom:15px; flex-wrap:wrap;">
-                <div style="flex:1; background:#f8fafc; padding:10px; border-radius:8px; text-align:center; border:1px solid #e2e8f0;">
-                    <div style="font-size:1.3rem; font-weight:700; color:#2563eb;">${scores.length}</div>
-                    <div style="font-size:0.75rem; color:#64748b;">Số lần làm bài</div>
+                <div class="home-stat-mini">
+                    <div style="font-size:1.3rem; font-weight:800; color:var(--primary);">${scores.length}</div>
+                    <div style="font-size:0.75rem; color:var(--text-muted);">Số lần làm bài</div>
                 </div>
-                <div style="flex:1; background:#f8fafc; padding:10px; border-radius:8px; text-align:center; border:1px solid #e2e8f0;">
-                    <div style="font-size:1.3rem; font-weight:700; color:#16a34a;">${avg}%</div>
-                    <div style="font-size:0.75rem; color:#64748b;">Tỷ lệ đúng TB</div>
+                <div class="home-stat-mini">
+                    <div style="font-size:1.3rem; font-weight:800; color:var(--success);">${avg}%</div>
+                    <div style="font-size:0.75rem; color:var(--text-muted);">Tỷ lệ đúng TB</div>
                 </div>
             </div>
             <div style="overflow-x:auto;">
-                <table style="width:100%; border-collapse:collapse; min-width:380px;">
+                <table class="themed-table" style="min-width:380px;">
                     <thead>
-                        <tr style="background:#f1f5f9; text-align:left; font-size:0.8rem; color:#475569;">
-                            <th style="padding:8px 10px;">Thời gian</th>
-                            <th style="padding:8px 10px;">Chủ đề</th>
-                            <th style="padding:8px 10px;">Số câu</th>
-                            <th style="padding:8px 10px;">Điểm</th>
+                        <tr>
+                            <th>Thời gian</th>
+                            <th>Chủ đề</th>
+                            <th>Số câu</th>
+                            <th>Điểm</th>
                         </tr>
                     </thead>
                     <tbody>${rows}</tbody>
@@ -2355,15 +2513,14 @@ async function viewUserScoresModal(userId, userName) {
             </div>
         `;
     } catch (err) {
-        contentBox.innerHTML = `<div style="color:#ef4444; text-align:center; padding:1rem;">❌ ${escapeHtml(err.message)}</div>`;
+        contentBox.innerHTML = `<div style="color:var(--danger); text-align:center; padding:1rem;">❌ ${escapeHtml(err.message)}</div>`;
     }
 }
 
-//! Nâng quyền Admin hoặc Hạ quyền về Học viên
 async function toggleUserAdminRole(userId, newRole, userEmail) {
     const token = getCleanToken();
     const actionText = newRole === 'admin' ? `NÂNG QUYỀN ADMIN cho "${userEmail}"` : `HẠ QUYỀN của "${userEmail}" xuống Học viên`;
-    
+
     if (!confirm(`Bạn có chắc chắn muốn ${actionText}?`)) return;
 
     try {
@@ -2388,7 +2545,6 @@ async function toggleUserAdminRole(userId, newRole, userEmail) {
     }
 }
 
-//! Xóa người dùng
 async function deleteUserAccount(userId, userEmail) {
     const token = getCleanToken();
     if (!confirm(`⚠️ CẢNH BÁO: Bạn có chắc chắn muốn XÓA VĨNH VIỄN tài khoản "${userEmail}" cùng toàn bộ lịch sử điểm số của họ không?`)) return;
