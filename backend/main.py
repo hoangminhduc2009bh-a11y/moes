@@ -482,7 +482,7 @@ async def ai_smart_search(payload: SmartSearchRequest, db: Session = Depends(get
 
         Bước 2: CHỈ trả về 1 object JSON duy nhất, không kèm bất kỳ lời giải thích hay markdown nào.
         - Nếu là GRAMMAR, trả về định dạng: {{"type": "grammar", "matched_ids": [danh sách id liên quan]}}
-        - Nếu là VOCABULARY, yêu cầu tìm kiếm từ nguồn chính thống, trả về định dạng: {{"type": "vocabulary", "word": "{search_query}", "pos": "Từ loại", "meaning": "Nghĩa tiếng Việt", "synonyms": ["từ1", "từ2"], "example": "Câu ví dụ - Dịch"}}
+        - Nếu là VOCABULARY, yêu cầu tìm kiếm từ nguồn chính thống (Oxford/Cambridge), trả về định dạng: {{"type": "vocabulary", "word": "{search_query}", "phonetic": "/phiên âm IPA chuẩn/", "pos": "Từ loại", "meaning": "Nghĩa tiếng Việt", "synonyms": ["từ1", "từ2"], "example": "Câu ví dụ - Dịch"}}
         """
 
         payload_body = {
@@ -975,6 +975,26 @@ def admin_delete_flashcard(
     return {"status": "ok", "message": f"Đã xóa từ '{card.word}'."}
 
 
+@app.delete("/api/admin/flashcard-topics")
+def delete_flashcard_topic(
+    topic: str,
+    _admin_id: int = Depends(get_admin_user),
+    db: Session = Depends(get_db)
+):
+    clean_topic = topic.strip()
+    if not clean_topic:
+        raise HTTPException(status_code=400, detail="Thiếu tên chủ đề cần xóa.")
+
+    cards = db.query(Flashcard).filter(Flashcard.topic == clean_topic).all()
+    if not cards:
+        raise HTTPException(status_code=404, detail="Không tìm thấy chủ đề flashcard này.")
+
+    deleted_count = len(cards)
+    for card in cards:
+        db.delete(card)
+
+    db.commit()
+    return {"status": "ok", "message": f"Đã xóa bộ thẻ '{clean_topic}' ({deleted_count} thẻ)."}
 
 #! ==========================================
 #! CẤU HÌNH TRANG CHỦ (ADMIN CHỈNH SỬA)
