@@ -29,6 +29,7 @@ from pydantic import BaseModel
 import requests
 from sqlalchemy.orm import Session
 import sys 
+import asyncio
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -434,6 +435,36 @@ def auth_callback(request: Request, db: Session = Depends(get_db)):
 # !==========================================
 # !AI & SEARCH ENDPOINTS
 # !==========================================
+GEMINI_MODELS_FALLBACK = [
+    "gemini-2.5-flash",
+    "gemini-2.5-flash-lite",
+    "gemini-2.0-flash",
+]
+
+async def call_gemini_api(payload_body: dict, timeout: float = 35.0) -> str:
+    last_error = "Gemini API không phản hồi."
+    async with httpx.AsyncClient() as client:
+        for model_name in GEMINI_MODELS_FALLBACK:
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={GEMINI_API_KEY}"
+            for attempt in range(2):
+                try:
+                    res = await client.post(url, json=payload_body, timeout=timeout)
+                    data = res.json()
+                    if res.status_code == 200 and "candidates" in data:
+                        return data["candidates"][0]["content"]["parts"][0]["text"].strip()
+
+                    last_error = data.get("error", {}).get("message", f"HTTP {res.status_code}")
+                    # Nếu server quá tải (503) hoặc giới hạn tốc độ (429), đợi 1.5s rồi thử lại / đổi model
+                    if res.status_code in (429, 503):
+                        await asyncio.sleep(1.5)
+                        continue
+                    break
+                except Exception as req_err:
+                    last_error = str(req_err)
+                    await asyncio.sleep(1.0)
+
+    raise HTTPException(status_code=503, detail=f"Hệ thống AI đang quá tải, vui lòng thử lại sau ít phút ({last_error})")
+
 
 @app.post("/api/ai/smart-search")
 async def ai_smart_search(payload: SmartSearchRequest, db: Session = Depends(get_db)):
@@ -454,24 +485,12 @@ async def ai_smart_search(payload: SmartSearchRequest, db: Session = Depends(get
         - Nếu là VOCABULARY, yêu cầu tìm kiếm từ nguồn chính thống, trả về định dạng: {{"type": "vocabulary", "word": "{search_query}", "pos": "Từ loại", "meaning": "Nghĩa tiếng Việt", "synonyms": ["từ1", "từ2"], "example": "Câu ví dụ - Dịch"}}
         """
 
-        gemini_url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={GEMINI_API_KEY}"
         payload_body = {
             "contents": [{"role": "user", "parts": [{"text": prompt}]}],
             "generationConfig": {"response_mime_type": "application/json"}
         }
 
-        async with httpx.AsyncClient() as client:
-            ai_res = await client.post(gemini_url, json=payload_body, timeout=20.0)
-        
-        ai_data = ai_res.json()
-
-        # Kiểm tra nếu Gemini API trả về lỗi (400, 429, 503...)
-        if ai_res.status_code != 200 or "candidates" not in ai_data:
-            err_msg = ai_data.get("error", {}).get("message", "Gemini API không phản hồi dữ liệu.")
-            print(f"❌ Gemini API Error ({ai_res.status_code}): {err_msg}")
-            return {"type": "error", "message": f"Lỗi AI ({ai_res.status_code}): {err_msg}"}
-
-        ai_text = ai_data["candidates"][0]["content"]["parts"][0]["text"].strip()
+        ai_text = await call_gemini_api(payload_body, timeout=20.0)
         
         #! BỘ LỌC JSON NÂNG CAO: Tự động tìm và cắt đúng chuỗi JSON, bỏ qua text thừa
         start_dict = ai_text.find('{')
@@ -519,6 +538,8 @@ async def ai_smart_search(payload: SmartSearchRequest, db: Session = Depends(get
         print(f"❌ Lỗi Smart Search: {str(e)}")
         return {"type": "error", "message": "Có lỗi xảy ra khi xử lý tìm kiếm."}
 
+
+
 @app.post("/api/ai/chat")
 async def ai_chat_assistant(payload: ChatRequest, db: Session = Depends(get_db)):
     token = payload.token.replace("Bearer ", "").strip()
@@ -563,7 +584,7 @@ async def ai_chat_assistant(payload: ChatRequest, db: Session = Depends(get_db))
 
     contents.append({"role": "user", "parts": [{"text": user_message}]})
 
-    gemini_url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={GEMINI_API_KEY}"
+    
     payload_body = {
         "system_instruction": {
             "parts": [{"text": system_prompt}]
@@ -572,17 +593,8 @@ async def ai_chat_assistant(payload: ChatRequest, db: Session = Depends(get_db))
     }
 
     try:
-        async with httpx.AsyncClient() as client:
-            ai_res = await client.post(gemini_url, json=payload_body, timeout=30.0)
-        ai_data = ai_res.json()
+        ai_reply = await call_gemini_api(payload_body, timeout=30.0)
 
-        if ai_res.status_code != 200 or "candidates" not in ai_data:
-            err_msg = ai_data.get("error", {}).get("message", "Gemini API không phản hồi.")
-            raise HTTPException(status_code=500, detail=err_msg)
-
-        ai_reply = ai_data["candidates"][0]["content"]["parts"][0]["text"].strip()
-
-        # Lưu lịch sử hội thoại vào Supabase
         db.add(ChatHistory(user_id=user_id, role="user", message=user_message))
         db.add(ChatHistory(user_id=user_id, role="ai", message=ai_reply))
         db.commit()
@@ -604,7 +616,7 @@ async def generate_quiz_by_ai(payload_data: QuizRequest, db: Session = Depends(g
     token = payload_data.token.replace("Bearer ", "").strip()
     topic = payload_data.topic.strip()
     num_questions = max(3, min(payload_data.num_questions, 20))
-    level = payload_data.level or "THPT"
+    level = payload_data.level or "THPT (B1 - B2)"
 
     try:
         jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGORITHM])
@@ -617,57 +629,20 @@ async def generate_quiz_by_ai(payload_data: QuizRequest, db: Session = Depends(g
         f"'correct_answer' (khớp chính xác 100% với 1 phần tử trong options), 'explanation' (giải thích ngắn gọn bằng tiếng Việt)."
     )
 
-    gemini_url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={GEMINI_API_KEY}"
     payload = {
         "contents": [{"role": "user", "parts": [{"text": quiz_prompt}]}],
         "generationConfig": {"response_mime_type": "application/json"}
     }
 
     try:
-        async with httpx.AsyncClient() as client:
-            ai_res = await client.post(gemini_url, json=payload, timeout=30.0)
-        ai_data = ai_res.json()
-        raw_json_text = ai_data['candidates'][0]['content']['parts'][0]['text']
+        raw_json_text = await call_gemini_api(payload, timeout=35.0)
         quiz_list = json.loads(raw_json_text)
         return {"topic": topic, "total_questions": len(quiz_list), "quiz": quiz_list}
+    except HTTPException as http_e:
+        raise http_e
     except Exception as e:
         print("❌ Lỗi Quiz AI:", str(e))
-        raise HTTPException(status_code=500, detail="Tạo đề thi thất bại.")
-
-
-@app.post("/api/ai/quiz")
-async def generate_quiz_by_ai(payload_data: QuizRequest, db: Session = Depends(get_db)):
-    token = payload_data.token.replace("Bearer ", "").strip()
-    topic = payload_data.topic
-    num_questions = payload_data.num_questions
-
-    try:
-        jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGORITHM])
-    except jwt.PyJWTError:
-        raise HTTPException(status_code=401, detail="Token không hợp lệ hoặc đã hết hạn.")
-
-    quiz_prompt = (
-        f"Tạo bộ câu hỏi trắc nghiệm tiếng Anh THPT gồm {num_questions} câu về: '{topic}'.\n"
-        f"Trả về JSON Array, mỗi item có: 'id', 'question', 'options' (mảng 4 đáp án), 'correct_answer' (phải khớp 1 trong 4 đáp án), 'explanation' (tiếng Việt)."
-    )
-
-    gemini_url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={GEMINI_API_KEY}"
-    payload = {
-        "contents": [{"role": "user", "parts": [{"text": quiz_prompt}]}],
-        "generationConfig": {"response_mime_type": "application/json"}
-    }
-
-    try:
-        async with httpx.AsyncClient() as client:
-            ai_res = await client.post(gemini_url, json=payload, timeout=25.0)
-        ai_data = ai_res.json()
-        raw_json_text = ai_data['candidates'][0]['content']['parts'][0]['text']
-        quiz_list = json.loads(raw_json_text)
-        return {"topic": topic, "total_questions": len(quiz_list), "quiz": quiz_list}
-    except Exception as e:
-        print("❌ Lỗi Quiz AI:", str(e))
-        raise HTTPException(status_code=500, detail="Tạo đề thi thất bại.")
-
+        raise HTTPException(status_code=500, detail="Tạo đề thi thất bại. Vui lòng thử lại.")
 @app.post("/api/ai/quiz/score")
 async def save_quiz_score(payload: QuizScoreSaveSchema, db: Session = Depends(get_db)):
     token = payload.token.replace("Bearer ", "").strip()
@@ -808,22 +783,22 @@ async def generate_flashcards(payload: FlashcardGenerateRequest, db: Session = D
     Chỉ trả về JSON Array sạch, không markdown, không giải thích thêm.
     """
 
-    gemini_url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={GEMINI_API_KEY}"
+
     payload_body = {
         "contents": [{"role": "user", "parts": [{"text": prompt}]}],
         "generationConfig": {"response_mime_type": "application/json"},
     }
 
     try:
-        async with httpx.AsyncClient() as client:
-            ai_res = await client.post(gemini_url, json=payload_body, timeout=30.0)
-        ai_data = ai_res.json()
-        raw_text = ai_data["candidates"][0]["content"]["parts"][0]["text"]
+        raw_text = await call_gemini_api(payload_body, timeout=30.0)
         word_list = json.loads(raw_text)
+    except HTTPException as http_e:
+        raise http_e
     except Exception as e:
         print("❌ Lỗi Flashcard AI:", str(e))
         raise HTTPException(status_code=500, detail="Tạo bộ flashcard thất bại. Vui lòng thử lại.")
 
+    
     existing_words = {c.word.lower() for c in existing}
     created_cards = list(existing)
 
@@ -1263,26 +1238,22 @@ async def create_lesson(
             {extracted_text[:30000]}
             """
         
-        gemini_url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={GEMINI_API_KEY}"
         payload_body = {
             "contents": [{"role": "user", "parts": [{"text": prompt}]}],
             "generationConfig": {"response_mime_type": "application/json"},
         }
-        
-        async with httpx.AsyncClient() as client:
-            ai_res = await client.post(gemini_url, json=payload_body, timeout=60.0)
-        
-        if ai_res.status_code == 200:
-            ai_data = ai_res.json()
-            quiz_data_json = ai_data["candidates"][0]["content"]["parts"][0]["text"]
-            try:
-                parsed_items = json.loads(quiz_data_json)
-                actual_question_count = sum(1 for item in parsed_items if item.get("type") != "passage")
-            except Exception:
-                pass
-        else:
+
+        try:
+            quiz_data_json = await call_gemini_api(payload_body, timeout=60.0)
+            parsed_items = json.loads(quiz_data_json)
+            actual_question_count = sum(1 for item in parsed_items if item.get("type") != "passage")
+        except HTTPException as http_e:
+            raise http_e
+        except Exception as e:
+            print("❌ Lỗi trích xuất đề từ file:", str(e))
             raise HTTPException(status_code=500, detail="Lỗi khi trích xuất câu hỏi từ file.")
 
+    
     db_lesson = Lesson(
         title=title,
         level=level,
