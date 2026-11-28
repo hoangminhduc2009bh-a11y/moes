@@ -2,10 +2,12 @@ import os
 from datetime import datetime
 from dotenv import load_dotenv
 from sqlalchemy import Column, Date, DateTime, Float, ForeignKey, Integer, String, Text, create_engine
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import relationship, sessionmaker
+from sqlalchemy.pool import NullPool
 
-load_dotenv()
+load_dotenv(os.path.join(os.path.dirname(__file__), ".env"))
 DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./app_data.db")
 
 # Chuẩn hóa prefix cho SQLAlchemy 2.0 khi dùng Supabase
@@ -17,8 +19,8 @@ if DATABASE_URL.startswith("sqlite"):
 else:
     engine = create_engine(
         DATABASE_URL,
-        pool_pre_ping=True,
-        pool_recycle=300,
+        poolclass=NullPool,
+        connect_args={"prepare_threshold": None},
     )
 
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
@@ -150,8 +152,10 @@ class SiteSetting(Base):
     updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now)
 
 def init_db():
-    Base.metadata.create_all(bind=engine)
-
+    try:
+        Base.metadata.create_all(bind=engine)
+    except IntegrityError:
+        pass
 
 def get_db():
     db = SessionLocal()
