@@ -545,22 +545,16 @@ async def ai_chat_assistant(payload: ChatRequest, db: Session = Depends(get_db))
     )
     recent_chats.reverse()
 
-    contents = [
-        {
-            "role": "user",
-            "parts": [{
-                "text": (
-                    "Bạn là trợ lý học tiếng Anh thông minh của nền tảng MOES dành cho học sinh Việt Nam. "
-                    "Hãy giải thích ngữ pháp, từ vựng, dịch câu và sửa lỗi viết một cách rõ ràng, dễ hiểu, có ví dụ minh họa."
-                )
-            }],
-        },
-        {
-            "role": "model",
-            "parts": [{"text": "Mình đã sẵn sàng hỗ trợ bạn học tiếng Anh!"}],
-        },
-    ]
+    system_prompt = (
+        "Bạn là trợ lý học tiếng Anh thông minh của nền tảng MOES. "
+        "QUY TẮC NGÔN NGỮ BẮT BUỘC:\n"
+        "- Nếu người dùng nhắn bằng tiếng Việt: trả lời hoàn toàn bằng tiếng Việt (giữ nguyên các ví dụ, từ vựng hoặc mẫu câu tiếng Anh cần minh họa).\n"
+        "- Nếu người dùng nhắn bằng tiếng Anh: trả lời hoàn toàn bằng tiếng Anh tự nhiên, rõ ràng.\n"
+        "- Nếu người dùng yêu cầu dịch thuật: thực hiện dịch chính xác theo ngôn ngữ được yêu cầu.\n"
+        "Luôn giải thích ngữ pháp, từ vựng và sửa lỗi viết mạch lạc, dễ hiểu kèm ví dụ cụ thể."
+    )
 
+    contents = []
     for chat in recent_chats:
         contents.append({
             "role": "model" if chat.role == "ai" else "user",
@@ -570,7 +564,12 @@ async def ai_chat_assistant(payload: ChatRequest, db: Session = Depends(get_db))
     contents.append({"role": "user", "parts": [{"text": user_message}]})
 
     gemini_url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={GEMINI_API_KEY}"
-    payload_body = {"contents": contents}
+    payload_body = {
+        "system_instruction": {
+            "parts": [{"text": system_prompt}]
+        },
+        "contents": contents,
+    }
 
     try:
         async with httpx.AsyncClient() as client:
