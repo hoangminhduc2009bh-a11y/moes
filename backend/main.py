@@ -28,6 +28,9 @@ filter_warnings = True
 from pydantic import BaseModel
 import requests
 from sqlalchemy.orm import Session
+import sys 
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 #! Import cấu hình DB (Đã thêm LessonDocument)
 from database import (
@@ -35,7 +38,7 @@ from database import (
     LessonDocument, QuizHistory, SiteSetting, User, get_db, init_db
 )
 
-load_dotenv()
+load_dotenv(os.path.join(os.path.dirname(__file__), ".env"))
 
 #! Cho phép truyền OAuth không bảo mật khi chạy trên Localhost
 os.environ['OAUTHLIB_INSECURE_TRANSPORT'] = '1'
