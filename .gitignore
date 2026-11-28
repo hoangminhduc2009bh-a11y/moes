@@ -1,0 +1,8 @@
+.env
+backend/.env
+backend/api.json
+*.db
+__pycache__/
+venv/
+.venv/
+.vscode/

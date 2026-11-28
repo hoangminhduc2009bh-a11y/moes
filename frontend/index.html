@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="description" content="MOES - MY ONLINE ENGLISH STUDY.">
+    <title>MOES — Khơi nguồn tri thức, tinh gọn cùng AI</title>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="/static/style.css">
+    <script>
+        (function() {
+            const saved = localStorage.getItem('moes_theme');
+            const prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+            const theme = saved || (prefersDark ? 'dark' : 'light');
+            document.documentElement.setAttribute('data-theme', theme);
+        })();
+    </script>
+    <link rel="icon" href="data:,">
+</head>
+<body>
+
+    <header>
+        <!-- Khu vực bên trái: Nút Menu (Mobile) + Logo + Nút Home -->
+        <div class="logo-area">
+            <button id="sidebar-toggle" onclick="toggleSidebar(event)" aria-label="Menu">
+                ☰
+            </button>
+            <a href="#" class="logo" onclick="switchLessonView('all'); return false;">
+                <svg width="36px" height="36px" viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg">
+                    <path d="M13 31V17H21" stroke="#2563eb" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"></path> 
+                    <path d="M13 24H20.5" stroke="#2563eb" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"></path> 
+                    <path d="M13 31H20.5" stroke="#2563eb" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"></path> 
+                    <path d="M26 31L26 19" stroke="#2563eb" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"></path> 
+                    <path d="M26 31L26 24.5C26 22.0147 28.0147 20 30.5 20V20C32.9853 20 35 22.0147 35 24.5L35 31" stroke="#2563eb" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"></path> 
+                    <rect x="6" y="6" width="36" height="36" rx="8" stroke="#2563eb" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"></rect> 
+                </svg>                
+                <span class="logo-text">MOES</span>
+            </a>
+
+            <button class="btn-home-nav" onclick="switchLessonView('all')" title="Về Trang chủ & Tổng quan">
+                <span class="home-icon">🏠</span>
+                <span class="home-label">Home</span>
+            </button>
+        </div>
+
+        <!-- Thanh tìm kiếm thông minh -->
+        <div class="search-section">
+            <div class="search-box-wrapper">
+                <span class="search-icon-prefix">🔍</span>
+                <input type="text" id="lesson-search-input" placeholder="Tra từ vựng hoặc tìm bài ngữ pháp..." onkeypress="if(event.key === 'Enter') smartSearch()">
+                <button class="btn btn-primary btn-search-submit" onclick="smartSearch()">Tìm kiếm</button>
+            </div>
+        </div>
+
+        <!-- Khu vực bên phải: Login / Streak / Avatar -->
+        <div class="user-panel-wrapper">
+            <button id="theme-toggle-btn" class="btn-theme-toggle" onclick="toggleTheme()" title="Chuyển chế độ Sáng / Tối" aria-label="Chuyển giao diện">
+                🌙
+            </button>
+
+            
+            <div class="user-panel" id="login-panel-wrapper">
+                <button id="btn-login" class="btn btn-primary" onclick="loginWithGoogle()">🔑 Đăng nhập</button>
+            </div>
+            
+            <div id="user-info-area" class="user-panel hidden">
+                <div id="streak-badge" class="streak-badge hidden" title="Chuỗi ngày học liên tiếp" onclick="showProfileView()">
+                    <span class="streak-fire">🔥</span>
+                    <span id="streak-count">0</span>
+                </div>
+
+                <div id="user-profile-btn" class="user-profile-pill" onclick="showProfileView()">
+                    <img id="user-avatar" class="avatar" src="" alt="Avatar" referrerpolicy="no-referrer">
+                    <span id="user-name">Đang tải...</span>
+                </div>
+                
+                <button class="btn btn-outline-danger btn-signout" onclick="logout()">Thoát</button>
+            </div>
+        </div>
+    </header>
+
+    <!-- BODY CONTAINER -->
+    <div class="app-container">
+        <div id="sidebar-overlay" class="sidebar-overlay" onclick="toggleSidebar(event)"></div>
+        
+        <aside>
+            <div class="sidebar-section admin-only" style="display: none;">
+                <div class="sidebar-title">QUẢN TRỊ VIÊN</div>
+                <ul class="menu-list">
+                    <li class="menu-item" data-id="admin-upload">
+                        <a href="#" onclick="showUploadForm(event); return false;" class="menu-link-admin-add">
+                            <span class="menu-icon">➕</span> Thêm bài học / đề mới
+                        </a>
+                    </li>
+                    <li class="menu-item" data-id="admin-users">
+                        <a href="#" onclick="showAdminUsersView(event); return false;" class="menu-link-admin-user">
+                            <span class="menu-icon">👥</span> Quản lý người dùng
+                        </a>
+                    </li>
+                </ul>
+            </div>
+
+            <div class="sidebar-section">
+                <div class="sidebar-title">KHÁM PHÁ & LUYỆN TẬP</div>
+                <ul class="menu-list">
+                    <li class="menu-item active" data-id="all">
+                        <a href="#" onclick="switchLessonView('all'); return false;">
+                            <span class="menu-icon">🏠</span> Trang chủ & Tổng quan
+                        </a>
+                    </li>
+                    <li class="menu-item" data-id="flashcards">
+                        <a href="#" onclick="showFlashcardView(event); return false;">
+                            <span class="menu-icon">🗂️</span> Flashcard Từ vựng
+                        </a>
+                    </li>
+                    <li class="menu-item" data-id="custom-quiz">
+                        <a href="#" onclick="showCustomQuizView(event); return false;">
+                            <span class="menu-icon">✨</span> Tự tạo bài tập AI
+                        </a>
+                    </li>
+                </ul>
+            </div>
+
+            <div class="sidebar-section">
+                <div class="sidebar-title">CHUYÊN ĐỀ NGỮ PHÁP</div>
+                <ul class="menu-list" id="dynamic-menu-lessons">
+                    <li class="menu-placeholder">Đang tải danh mục...</li>
+                </ul>
+            </div>
+
+            <div class="sidebar-section">
+                <div class="sidebar-title">KHO ĐỀ & BÀI KIỂM TRA</div>
+                <ul class="menu-list" id="dynamic-menu-exercises">
+                    <li class="menu-placeholder">Đang tải bài tập...</li>
+                </ul>
+            </div>
+        </aside>
+
+        <main class="main-content">
+            <div class="workspace">
+                <div id="lesson-viewport" class="lesson-viewer">
+                    <div style="text-align:center; padding:3rem; color:var(--text-muted);">Đang khởi tạo không gian học tập...</div>
+                </div>
+
+                <!-- AI SIDEBAR -->
+                <div id="ai-sidebar-panel" class="ai-sidebar">
+                    <div class="ai-tabs">
+                        <div class="ai-header-title">
+                            <span>🤖 Trợ lý học tập MOES AI</span>
+                        </div>
+                        <button class="close-sidebar-btn" onclick="toggleAISidebar()" title="Thu gọn">✕</button>
+                    </div>
+
+                    <div id="panel-chat" class="tab-panel">
+                        <div id="chat-box" class="chat-history">
+                            <div class="chat-bubble chat-system">Xin chào! Mình là trợ lý AI của MOES. Bạn cần giải thích ngữ pháp, dịch câu hay chữa lỗi bài viết cứ nhắn nhé!</div>
+                        </div>
+                        <div class="chat-input-area">
+                            <input type="text" id="chat-input" placeholder="Nhập câu hỏi cho AI..." onkeypress="if(event.key === 'Enter') sendChatMessage()">
+                            <button class="btn btn-primary" onclick="sendChatMessage()">Gửi</button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </main>
+    </div>
+    
+    <!-- Vùng cảm biến đưa chuột gần góc phải dưới để hiện AI -->
+    <div id="ai-hover-zone" class="ai-hover-zone">
+        <div class="ai-hover-card" onclick="toggleAISidebar()">
+            <div class="ai-hover-card-title">Trợ lý AI sẵn sàng hỗ trợ!</div>
+            <div class="ai-hover-card-sub">Bấm để hỏi ngữ pháp, từ vựng ngay →</div>
+        </div>
+        <button class="ai-floating-btn" onclick="toggleAISidebar()" aria-label="Mở trợ lý AI">
+            🤖
+        </button>
+    </div>
+
+    <!-- STREAK MODAL -->
+    <div id="streak-congrats-overlay" class="streak-modal-overlay hidden" onclick="closeStreakCongrats(event)">
+        <div class="streak-modal" onclick="event.stopPropagation()">
+            <div class="streak-modal-fire">🔥</div>
+            <h2 id="streak-modal-title">Chúc mừng!</h2>
+            <p id="streak-modal-desc"></p>
+            <button class="btn btn-primary" onclick="closeStreakCongrats()">Tuyệt vời, tiếp tục thôi! 🚀</button>
+        </div>
+    </div>
+
+    <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+    <script src="/static/script.js"></script>
+</body>
+</html>
