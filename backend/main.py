@@ -519,7 +519,83 @@ async def ai_smart_search(payload: SmartSearchRequest, db: Session = Depends(get
         print(f"❌ Lỗi Smart Search: {str(e)}")
         return {"type": "error", "message": "Có lỗi xảy ra khi xử lý tìm kiếm."}
 
+@app.post("/api/ai/chat")
+async def ai_chat_assistant(payload: ChatRequest, db: Session = Depends(get_db)):
+    token = payload.token.replace("Bearer ", "").strip()
+    user_message = payload.message.strip()
 
+    if not user_message:
+        raise HTTPException(status_code=400, detail="Nội dung tin nhắn không được để trống.")
+
+    try:
+        decoded_token = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGORITHM])
+        user_id = decoded_token.get("user_id")
+        if not user_id:
+            raise jwt.PyJWTError()
+    except jwt.PyJWTError:
+        raise HTTPException(status_code=401, detail="Token không hợp lệ hoặc đã hết hạn.")
+
+    # Lấy 10 tin nhắn gần nhất để AI nhớ ngữ cảnh hội thoại
+    recent_chats = (
+        db.query(ChatHistory)
+        .filter(ChatHistory.user_id == user_id)
+        .order_by(ChatHistory.timestamp.desc())
+        .limit(10)
+        .all()
+    )
+    recent_chats.reverse()
+
+    contents = [
+        {
+            "role": "user",
+            "parts": [{
+                "text": (
+                    "Bạn là trợ lý học tiếng Anh thông minh của nền tảng MOES dành cho học sinh Việt Nam. "
+                    "Hãy giải thích ngữ pháp, từ vựng, dịch câu và sửa lỗi viết một cách rõ ràng, dễ hiểu, có ví dụ minh họa."
+                )
+            }],
+        },
+        {
+            "role": "model",
+            "parts": [{"text": "Mình đã sẵn sàng hỗ trợ bạn học tiếng Anh!"}],
+        },
+    ]
+
+    for chat in recent_chats:
+        contents.append({
+            "role": "model" if chat.role == "ai" else "user",
+            "parts": [{"text": chat.message}],
+        })
+
+    contents.append({"role": "user", "parts": [{"text": user_message}]})
+
+    gemini_url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={GEMINI_API_KEY}"
+    payload_body = {"contents": contents}
+
+    try:
+        async with httpx.AsyncClient() as client:
+            ai_res = await client.post(gemini_url, json=payload_body, timeout=30.0)
+        ai_data = ai_res.json()
+
+        if ai_res.status_code != 200 or "candidates" not in ai_data:
+            err_msg = ai_data.get("error", {}).get("message", "Gemini API không phản hồi.")
+            raise HTTPException(status_code=500, detail=err_msg)
+
+        ai_reply = ai_data["candidates"][0]["content"]["parts"][0]["text"].strip()
+
+        # Lưu lịch sử hội thoại vào Supabase
+        db.add(ChatHistory(user_id=user_id, role="user", message=user_message))
+        db.add(ChatHistory(user_id=user_id, role="ai", message=ai_reply))
+        db.commit()
+
+        streak_update = update_user_streak(db, user_id)
+        return {"response": ai_reply, "streak": streak_update}
+
+    except HTTPException as http_e:
+        raise http_e
+    except Exception as e:
+        print("❌ Lỗi AI Chat:", str(e))
+        raise HTTPException(status_code=500, detail="Không thể kết nối với trợ lý AI.")
 #! ==========================================
 #! LOGIN
 #! ==========================================
