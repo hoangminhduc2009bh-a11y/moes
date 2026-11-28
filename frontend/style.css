@@ -220,6 +220,14 @@ header {
     transition: all 0.2s ease;
 }
 
+.search-box-wrapper input:-webkit-autofill,
+.search-box-wrapper input:-webkit-autofill:hover,
+.search-box-wrapper input:-webkit-autofill:focus {
+    -webkit-text-fill-color: var(--text-main);
+    -webkit-box-shadow: 0 0 0px 1000px transparent inset;
+    transition: background-color 5000s ease-in-out 0s;
+}
+
 .search-box-wrapper:focus-within {
     background: var(--bg-surface);
     border-color: var(--primary);
@@ -580,6 +588,17 @@ aside.sidebar-active {
     font-weight: 800;
     color: var(--primary);
     letter-spacing: -0.02em;
+}
+
+.vocab-phonetic {
+    font-size: 1.05rem;
+    font-weight: 600;
+    color: var(--text-secondary);
+    background: var(--bg-surface);
+    border: 1px solid var(--primary-border);
+    padding: 3px 10px;
+    border-radius: 8px;
+    letter-spacing: 0.02em;
 }
 
 .btn-speak-word {
@@ -2051,4 +2070,300 @@ aside.sidebar-active {
 [data-theme="dark"] select.form-control option {
     background-color: var(--bg-surface);
     color: var(--text-main);
+}
+
+
+
+/* =========================================================
+   16. CÂY THƯ MỤC SIDEBAR & DANH SÁCH CHUYÊN ĐỀ THEO KHỐI
+   ========================================================= */
+.tree-folder-item {
+    margin-bottom: 4px;
+}
+
+.tree-folder-btn {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 0.62rem 0.85rem;
+    background: transparent;
+    border: none;
+    border-radius: var(--radius-sm);
+    color: var(--text-secondary);
+    font-family: inherit;
+    font-size: 0.88rem;
+    font-weight: 600;
+    cursor: pointer;
+    text-align: left;
+    transition: all 0.15s ease;
+}
+
+.tree-folder-btn:hover {
+    background: var(--bg-subtle);
+    color: var(--text-main);
+}
+
+.tree-folder-item.open > .tree-folder-btn {
+    background: var(--primary-soft);
+    color: var(--primary);
+    font-weight: 700;
+}
+
+.tree-folder-left {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+}
+
+.tree-folder-meta {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+}
+
+.tree-count-badge {
+    font-size: 0.72rem;
+    font-weight: 700;
+    padding: 1px 7px;
+    border-radius: 999px;
+    background: var(--bg-subtle);
+    color: var(--text-muted);
+    border: 1px solid var(--border-color);
+}
+
+.tree-folder-item.open .tree-count-badge {
+    background: var(--bg-surface);
+    color: var(--primary);
+    border-color: var(--primary-border);
+}
+
+.tree-arrow {
+    font-size: 0.72rem;
+    transition: transform 0.2s ease;
+    color: var(--text-muted);
+}
+
+.tree-folder-item.open .tree-arrow {
+    transform: rotate(90deg);
+    color: var(--primary);
+}
+
+.tree-sublist {
+    list-style: none;
+    margin: 4px 0 6px 14px;
+    padding: 2px 0 2px 10px;
+    border-left: 2px solid var(--primary-border);
+    display: none;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.tree-folder-item.open > .tree-sublist {
+    display: flex;
+}
+
+.tree-sublist .menu-item a {
+    padding: 0.48rem 0.7rem;
+    font-size: 0.83rem;
+}
+
+/* Lưới hiển thị bài học / đề thi trên màn hình chính khi chọn khối */
+.category-lessons-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+    gap: 14px;
+    margin-top: 1.25rem;
+}
+
+.category-lesson-card {
+    background: var(--bg-subtle);
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius);
+    padding: 1.15rem;
+    cursor: pointer;
+    transition: all 0.2s ease;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 10px;
+}
+
+.category-lesson-card:hover {
+    background: var(--bg-elevated);
+    border-color: var(--primary);
+    transform: translateY(-2px);
+    box-shadow: var(--shadow);
+}
+
+/* 4 thẻ chọn khối trong Tạo bài tập AI */
+.ai-grade-tabs {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 8px;
+    margin-bottom: 1.25rem;
+}
+
+@media (max-width: 600px) {
+    .ai-grade-tabs {
+        grid-template-columns: repeat(2, 1fr);
+    }
+}
+
+.ai-grade-tab {
+    padding: 0.65rem 0.5rem;
+    border-radius: var(--radius-sm);
+    border: 1.5px solid var(--border-color);
+    background: var(--bg-surface);
+    color: var(--text-secondary);
+    font-family: inherit;
+    font-size: 0.85rem;
+    font-weight: 700;
+    cursor: pointer;
+    text-align: center;
+    transition: all 0.18s ease;
+}
+
+.ai-grade-tab:hover {
+    border-color: var(--primary);
+    color: var(--primary);
+}
+
+.ai-grade-tab.active {
+    background: var(--primary);
+    border-color: var(--primary);
+    color: #ffffff;
+    box-shadow: 0 3px 10px rgba(79, 70, 229, 0.25);
+}
+
+
+
+
+/* =========================================================
+   17. BỘ LỌC FLASHCARD, ÂM THANH & PHÍM TẮT
+   ========================================================= */
+.fc-control-bar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+    margin-bottom: 12px;
+    padding: 10px 12px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius);
+}
+
+.fc-filter-group {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+}
+
+.fc-filter-btn {
+    padding: 5px 12px;
+    border-radius: 999px;
+    border: 1px solid var(--border-color);
+    background: var(--bg-subtle);
+    color: var(--text-secondary);
+    font-family: inherit;
+    font-size: 0.8rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.16s ease;
+}
+
+.fc-filter-btn:hover {
+    border-color: var(--primary);
+    color: var(--primary);
+}
+
+.fc-filter-btn.active {
+    background: var(--primary);
+    border-color: var(--primary);
+    color: #ffffff;
+}
+
+.fc-audio-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 12px;
+    border-radius: 999px;
+    border: 1px solid var(--primary-border);
+    background: var(--primary-soft);
+    color: var(--primary);
+    font-family: inherit;
+    font-size: 0.8rem;
+    font-weight: 700;
+    cursor: pointer;
+    transition: all 0.16s ease;
+}
+
+.fc-audio-toggle.off {
+    background: var(--bg-subtle);
+    border-color: var(--border-color);
+    color: var(--text-muted);
+}
+
+.fc-word-row {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    flex-wrap: wrap;
+}
+
+.fc-speak-btn {
+    width: 36px;
+    height: 36px;
+    border-radius: 50%;
+    border: 1px solid var(--primary-border);
+    background: var(--bg-surface);
+    color: var(--primary);
+    font-size: 1rem;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    transition: all 0.16s ease;
+    flex-shrink: 0;
+}
+
+.fc-speak-btn:hover {
+    background: var(--primary);
+    color: #ffffff;
+    transform: scale(1.08);
+}
+
+.fc-speak-mini {
+    background: none;
+    border: none;
+    color: var(--primary);
+    cursor: pointer;
+    font-size: 0.95rem;
+    padding: 0 4px;
+    vertical-align: middle;
+}
+
+.fc-shortcut-hint {
+    text-align: center;
+    margin-top: 10px;
+    font-size: 0.76rem;
+    color: var(--text-muted);
+}
+
+.fc-shortcut-hint kbd {
+    background: var(--bg-surface);
+    border: 1px solid var(--border-strong);
+    border-radius: 4px;
+    padding: 1px 6px;
+    font-family: inherit;
+    font-size: 0.72rem;
+    font-weight: 700;
+    color: var(--text-secondary);
 }

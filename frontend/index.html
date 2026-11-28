@@ -20,7 +20,7 @@
 <body>
 
     <header>
-        <!-- Khu vực bên trái: Nút Menu (Mobile) + Logo + Nút Home -->
+        <!--! Khu vực bên trái: Nút Menu (Mobile) + Logo + Nút Home -->
         <div class="logo-area">
             <button id="sidebar-toggle" onclick="toggleSidebar(event)" aria-label="Menu">
                 ☰
@@ -43,16 +43,16 @@
             </button>
         </div>
 
-        <!-- Thanh tìm kiếm thông minh -->
+        <!--! Thanh tìm kiếm thông minh -->
         <div class="search-section">
             <div class="search-box-wrapper">
                 <span class="search-icon-prefix">🔍</span>
-                <input type="text" id="lesson-search-input" placeholder="Tra từ vựng hoặc tìm bài ngữ pháp..." onkeypress="if(event.key === 'Enter') smartSearch()">
+                <input type="text" id="lesson-search-input" autocomplete="off" placeholder="Tra từ vựng hoặc tìm bài ngữ pháp..." onkeypress="if(event.key === 'Enter') smartSearch()">
                 <button class="btn btn-primary btn-search-submit" onclick="smartSearch()">Tìm kiếm</button>
             </div>
         </div>
 
-        <!-- Khu vực bên phải: Login / Streak / Avatar -->
+        <!--! Khu vực bên phải: Login / Streak / Avatar -->
         <div class="user-panel-wrapper">
             <button id="theme-toggle-btn" class="btn-theme-toggle" onclick="toggleTheme()" title="Chuyển chế độ Sáng / Tối" aria-label="Chuyển giao diện">
                 🌙
@@ -79,7 +79,7 @@
         </div>
     </header>
 
-    <!-- BODY CONTAINER -->
+    <!--! BODY CONTAINER -->
     <div class="app-container">
         <div id="sidebar-overlay" class="sidebar-overlay" onclick="toggleSidebar(event)"></div>
         
@@ -142,7 +142,7 @@
                     <div style="text-align:center; padding:3rem; color:var(--text-muted);">Đang khởi tạo không gian học tập...</div>
                 </div>
 
-                <!-- AI SIDEBAR -->
+                <!--! AI SIDEBAR -->
                 <div id="ai-sidebar-panel" class="ai-sidebar">
                     <div class="ai-tabs">
                         <div class="ai-header-title">
@@ -165,7 +165,7 @@
         </main>
     </div>
     
-    <!-- Vùng cảm biến đưa chuột gần góc phải dưới để hiện AI -->
+    <!--! Vùng cảm biến đưa chuột gần góc phải dưới để hiện AI -->
     <div id="ai-hover-zone" class="ai-hover-zone">
         <div class="ai-hover-card" onclick="toggleAISidebar()">
             <div class="ai-hover-card-title">Trợ lý AI sẵn sàng hỗ trợ!</div>
