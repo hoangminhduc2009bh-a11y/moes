@@ -1022,8 +1022,8 @@ async def evaluate_speaking_audio(
         raise HTTPException(status_code=400, detail="File ghi âm quá ngắn hoặc không có âm thanh.")
 
     b64_audio = base64.b64encode(audio_bytes).decode("utf-8")
-    mime_type = audio.content_type or "audio/webm"
-
+    mime_type = (audio.content_type or "audio/webm").split(";")[0].strip()
+    
     eval_instruction = f"""
     Bạn là giám khảo chấm thi Speaking tiếng Anh (chuẩn THPT Quốc gia & IELTS) cho học sinh Việt Nam.
     - Chế độ bài thi: {"Đọc thành tiếng (Read Aloud)" if mode == "read_aloud" else "Trả lời câu hỏi / Trình bày (Q&A)"}
