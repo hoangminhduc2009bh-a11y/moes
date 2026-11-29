@@ -17,21 +17,56 @@ let exerciseTimerInterval = null;
 let editingQuizItems = [];
 let pendingExerciseSession = null;
 
-const MOES_CATEGORIES = [
+const MOES_GRADES = [
     { id: "lop-10", label: "Lớp 10", icon: "📗" },
     { id: "lop-11", label: "Lớp 11", icon: "📘" },
-    { id: "lop-12", label: "Lớp 12", icon: "📙" },
-    { id: "on-thptqg", label: "Ôn THPTQG", icon: "🎓" }
+    { id: "lop-12", label: "Lớp 12", icon: "📙" }
+];
+
+const THEORY_SUBS = [
+    { id: "vocab", label: "Từ vựng", icon: "🔤" },
+    { id: "grammar", label: "Ngữ pháp", icon: "📐" }
+];
+
+const SKILL_SUBS = [
+    { id: "reading", label: "Reading", icon: "📖" },
+    { id: "speaking", label: "Speaking", icon: "🎙️" },
+    { id: "listening", label: "Listening", icon: "🎧" },
+    { id: "writing", label: "Writing", icon: "✍️" }
+];
+
+const THPTQG_SUBS = [
+    { id: "theory", label: "Chuyên đề Tổng ôn", icon: "📚" },
+    { id: "mock-test", label: "Đề luyện thi THPTQG", icon: "🎓" }
 ];
 
 let cachedAllLessons = [];
-let activeTreeState = { type: null, catId: null };
+let activeTreeState = { section: null, gradeId: null, subId: null };
+let activeMediaRecorder = null;
+let speakingRecordings = {};
 
-const AI_QUIZ_TOPICS_BY_GRADE = {
-    "Lớp 10": ["Thì hiện tại đơn & Hiện tại tiếp diễn", "Thì tương lai (Will vs Be going to)", "Câu bị động cơ bản", "Động từ nguyên mẫu (To-V & V-ing)", "Từ vựng Unit 1-5 Tiếng Anh 10"],
-    "Lớp 11": ["Thì quá khứ đơn & Hiện tại hoàn thành", "Động từ khuyết thiếu (Modal Verbs)", "Danh động từ & Phân từ", "Câu chẻ (Cleft Sentences)", "Từ vựng Unit 1-5 Tiếng Anh 11"],
-    "Lớp 12": ["Sự phối hợp thì (Sequence of Tenses)", "Câu điều kiện & Câu ước", "Mệnh đề quan hệ rút gọn", "Đảo ngữ (Inversion)", "Từ vựng Unit 1-5 Tiếng Anh 12"],
-    "Ôn THPTQG": ["Tổng hợp 12 thì động từ", "Cụm động từ (Phrasal Verbs) trọng tâm", "Thành ngữ & Collocations thi THPTQG", "Giới từ & Liên từ thường gặp", "Sửa lỗi sai & Viết lại câu đồng nghĩa"]
+const AI_QUIZ_TOPICS_BY_LEVEL = {
+    "Elementary": [
+        "Present Simple & Present Continuous",
+        "Past Simple (Regular & Irregular Verbs)",
+        "Countable & Uncountable Nouns (Some/Any)",
+        "Prepositions of Time & Place (In/On/At)",
+        "Basic Daily Routine & Family Vocabulary"
+    ],
+    "Pre-Intermediate": [
+        "Present Perfect vs Past Simple",
+        "Future Forms (Will vs Be going to)",
+        "First & Second Conditionals",
+        "Modal Verbs (Must, Have to, Should, Might)",
+        "Comparatives & Superlatives"
+    ],
+    "Intermediate": [
+        "Passive Voice & Causative Forms",
+        "Relative Clauses (Defining & Non-defining)",
+        "Reported Speech & Verb Patterns",
+        "Third Conditional & Mixed Conditionals",
+        "Common Phrasal Verbs & Collocations"
+    ]
 };
 
 //! ==========================================
@@ -67,6 +102,7 @@ function escapeHtml(str) {
 //! ==========================================
 //! CHẾ ĐỘ SÁNG / TỐI (LIGHT & DARK THEME)
 //! ==========================================
+
 function syncThemeButtonIcon() {
     const currentTheme = document.documentElement.getAttribute('data-theme') || 'light';
     const btn = document.getElementById('theme-toggle-btn');
@@ -87,6 +123,7 @@ function toggleTheme() {
 //! ==========================================
 //! 2. TẢI VÀ CHUYỂN ĐỔI BÀI HỌC
 //! ==========================================
+
 async function switchLessonView(lessonId) {
     if (exerciseTimerInterval) {
         clearInterval(exerciseTimerInterval);
@@ -123,13 +160,14 @@ async function switchLessonView(lessonId) {
 
         if (lesson) {
             const isAdmin = isCurrentUserAdmin();
-            const folderType = lesson.type === 'exercise' ? 'exercise' : 'theory';
-            const folderCat = normalizeLessonCategory(lesson.level);
-            activeTreeState = { type: folderType, catId: folderCat };
-            expandSidebarFolderOnly(folderType, folderCat);
+            const sec = getLessonSection(lesson);
+            const grd = normalizeLessonCategory(lesson.level);
+            const sub = getLessonSubCategory(lesson, sec);
+            activeTreeState = { section: sec, gradeId: grd, subId: sub };
+            restoreActiveTreeNodes();
 
 
-            if (lesson.type === 'exercise') {
+            if (isTestLessonType(lesson.type)) { 
                 renderExerciseLobby(lesson, viewport, isAdmin);
                 return;
             }
@@ -215,8 +253,8 @@ async function renderHomeDashboard(viewport) {
         const flashcardTopics = (topicsRes && topicsRes.ok) ? await topicsRes.json() : [];
         const quizHistory = (historyRes && historyRes.ok) ? await historyRes.json() : [];
 
-        const theories = allLessons.filter(l => l.type !== 'exercise');
-        const exercises = allLessons.filter(l => l.type === 'exercise');
+        const theories = allLessons.filter(l => !isTestLessonType(l.type));
+        const exercises = allLessons.filter(l => isTestLessonType(l.type));
 
         const completedCount = quizHistory.length;
         const totalAvailable = Math.max(exercises.length + theories.length, 1);
@@ -230,18 +268,18 @@ async function renderHomeDashboard(viewport) {
             : "";
 
         const recommendedLessonsHtml = allLessons.slice(0, 4).map(item => `
-            <div class="home-rec-item" onclick="switchLessonView(${item.id})">
-                <div style="min-width:0;">
-                    <div style="font-weight:700; font-size:0.9rem; color:var(--text-main); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">
-                        ${item.type === 'exercise' ? '📝' : '📘'} ${escapeHtml(item.title)}
-                    </div>
-                    <div style="font-size:0.78rem; color:var(--text-muted); margin-top:2px;">
-                        ${item.type === 'exercise' ? `Đề luyện tập • ${item.time_limit || 15} phút` : `Chuyên đề Ngữ pháp • ${escapeHtml(item.level || 'Tổng hợp')}`}
-                    </div>
-                </div>
-                <span style="color:var(--primary); font-weight:700; font-size:0.82rem; flex-shrink:0;">Học ngay →</span>
-            </div>
-        `).join('') || `<div style="color:var(--text-muted); font-size:0.85rem;">Chưa có bài học nào được đăng tải.</div>`;
+         <div class="home-rec-item" onclick="switchLessonView(${item.id})">
+             <div style="min-width:0;">
+                 <div style="font-weight:700; font-size:0.9rem; color:var(--text-main); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">
+                     ${isTestLessonType(item.type) ? '📝' : '📘'} ${escapeHtml(item.title)}
+                 </div>
+                 <div style="font-size:0.78rem; color:var(--text-muted); margin-top:2px;">
+                     ${isTestLessonType(item.type) ? `Đề luyện tập • ${item.time_limit || 15} phút` : `Chuyên đề • ${escapeHtml(item.level || 'Tổng hợp')}`}
+                 </div>
+             </div>
+             <span style="color:var(--primary); font-weight:700; font-size:0.82rem; flex-shrink:0;">Học ngay →</span>
+         </div>
+     `).join('') || `<div style="color:var(--text-muted); font-size:0.85rem;">Chưa có bài học nào được đăng tải.</div>`;
 
         const recentHistoryHtml = quizHistory.slice(0, 3).map(h => `
             <div class="home-history-item" style="padding:8px 10px; font-size:0.84rem;">
@@ -278,10 +316,10 @@ async function renderHomeDashboard(viewport) {
                     <div style="font-weight:700; font-size:0.95rem;">Tự tạo bài tập AI</div>
                     <div style="font-size:0.82rem; color:var(--text-muted); line-height:1.45;">Tự chọn chủ đề, trình độ và số câu hỏi để AI thiết kế đề luyện tập tức thì.</div>
                 </div>
-                <div class="home-feature-card" onclick="document.querySelector('#dynamic-menu-exercises a')?.click()">
+                <div class="home-feature-card" onclick="toggleGradeFolderOnly('skills', 'lop-10'); document.querySelector('aside')?.classList.add('sidebar-active');">
                     <div class="home-feature-icon" style="background:var(--warning-soft); color:var(--warning);">📝</div>
-                    <div style="font-weight:700; font-size:0.95rem;">Kho đề & Thi thử</div>
-                    <div style="font-size:0.82rem; color:var(--text-muted); line-height:1.45;">Làm bài tính giờ chuẩn cấu trúc, chấm điểm tự động và giải thích chi tiết từng câu.</div>
+                    <div style="font-weight:700; font-size:0.95rem;">Luyện tập 4 Kỹ năng</div>
+                    <div style="font-size:0.82rem; color:var(--text-muted); line-height:1.45;">Luyện nghe, nói, đọc, viết phân theo từng khối lớp kèm chấm điểm tự động.</div>
                 </div>
                 <div class="home-feature-card" onclick="toggleAISidebar()">
                     <div class="home-feature-icon" style="background:rgba(168, 85, 247, 0.16); color:#a855f7;">🤖</div>
@@ -406,6 +444,8 @@ async function saveHomeIntroChanges() {
 }
 
 //! Dom Loaded Init
+
+
 document.addEventListener("DOMContentLoaded", function () {
     syncThemeButtonIcon();
 
@@ -518,6 +558,8 @@ function checkLoginStatus() {
 //! ==========================================
 //! CHUỖI HỌC TẬP (STREAK)
 //! ==========================================
+
+
 async function loadStreakStatus() {
     const token = getCleanToken();
     const badge = document.getElementById("streak-badge");
@@ -611,7 +653,6 @@ function toggleAISidebar() {
         }
     }
 }
-
 function normalizeLessonCategory(levelStr) {
     const val = String(levelStr || "").toLowerCase().trim();
     if (val.includes("10")) return "lop-10";
@@ -620,8 +661,33 @@ function normalizeLessonCategory(levelStr) {
     return "on-thptqg";
 }
 
-function getCategoryLabelById(catId) {
-    return MOES_CATEGORIES.find(c => c.id === catId)?.label || "Ôn THPTQG";
+function isTestLessonType(type) {
+    return ["exercise", "placement", "skill_practice", "assessment", "thptqg"].includes(type);
+}
+
+function getLessonSection(lesson) {
+    const t = lesson.type || "theory";
+    const isThptqg = normalizeLessonCategory(lesson.level) === "on-thptqg" || t === "thptqg";
+    if (isThptqg) return "thptqg";
+    if (t === "placement") return "placement";
+    if (t === "skill_practice" || t === "exercise") return "skills";
+    if (t === "assessment") return "assessment";
+    return "theory";
+}
+
+function getLessonSubCategory(lesson, section) {
+    const kw = String(lesson.keywords || "").toLowerCase().trim();
+    if (section === "theory") {
+        return kw === "vocab" ? "vocab" : "grammar";
+    }
+    if (section === "skills") {
+        if (["reading", "speaking", "listening", "writing"].includes(kw)) return kw;
+        return "reading";
+    }
+    if (section === "thptqg") {
+        return (lesson.type === "theory" && kw !== "mock-test") ? "theory" : "mock-test";
+    }
+    return "all";
 }
 
 async function loadSidebarLessons(keepTreeState = false) {
@@ -630,78 +696,193 @@ async function loadSidebarLessons(keepTreeState = false) {
         const matchedLessons = await response.json();
         cachedAllLessons = Array.isArray(matchedLessons) ? matchedLessons : [];
 
-        renderSidebarTree("theory", "dynamic-menu-lessons");
-        renderSidebarTree("exercise", "dynamic-menu-exercises");
+        renderFlatGradeTree("placement", "dynamic-menu-placement", "🎯");
+        renderNestedGradeTree("theory", "dynamic-menu-theory", THEORY_SUBS);
+        renderNestedGradeTree("skills", "dynamic-menu-skills", SKILL_SUBS);
+        renderFlatGradeTree("assessment", "dynamic-menu-assessment", "🏆");
+        renderThptqgTree("dynamic-menu-thptqg");
 
-        if (keepTreeState && activeTreeState.type && activeTreeState.catId) {
-            expandSidebarFolderOnly(activeTreeState.type, activeTreeState.catId);
+        if (keepTreeState && activeTreeState.section) {
+            restoreActiveTreeNodes();
         }
     } catch (error) {
         console.error("Lỗi menu sidebar:", error);
     }
 }
 
-function renderSidebarTree(type, containerId) {
+function renderFlatGradeTree(section, containerId, itemIcon) {
     const container = document.getElementById(containerId);
     if (!container) return;
 
-    const filteredByType = cachedAllLessons.filter(l =>
-        type === "exercise" ? l.type === "exercise" : l.type !== "exercise"
-    );
+    const sectionItems = cachedAllLessons.filter(l => getLessonSection(l) === section);
 
-    container.innerHTML = MOES_CATEGORIES.map(cat => {
-        const items = filteredByType.filter(l => normalizeLessonCategory(l.level) === cat.id);
-        const subItemsHtml = items.length > 0
+    container.innerHTML = MOES_GRADES.map(grade => {
+        const items = sectionItems.filter(l => normalizeLessonCategory(l.level) === grade.id);
+        const leafHtml = items.length > 0
             ? items.map(lesson => `
                 <li class="menu-item" data-id="${lesson.id}">
                     <a href="#" onclick="switchLessonView(${lesson.id}); return false;">
-                        <span class="menu-icon">${type === "exercise" ? "📝" : "📄"}</span>
-                        <span>${escapeHtml(lesson.title)}${type === "exercise" ? ` (${lesson.time_limit || 0}p)` : ""}</span>
+                        <span class="menu-icon">${itemIcon}</span>
+                        <span>${escapeHtml(lesson.title)} (${lesson.time_limit || 15}p)</span>
+                    </a>
+                </li>
+            `).join("")
+            : `<li class="menu-placeholder">Chưa có đề.</li>`;
+
+        return `
+            <li class="tree-folder-item" data-section="${section}" data-grade="${grade.id}">
+                <button type="button" class="tree-folder-btn" onclick="handleFolderClick('${section}', '${grade.id}', 'all')">
+                    <span class="tree-folder-left"><span>${grade.icon}</span><span>${grade.label}</span></span>
+                    <span class="tree-folder-meta">
+                        <span class="tree-count-badge">${items.length}</span>
+                        <span class="tree-arrow">▶</span>
+                    </span>
+                </button>
+                <ul class="tree-sublist">${leafHtml}</ul>
+            </li>
+        `;
+    }).join("");
+}
+
+function renderNestedGradeTree(section, containerId, subList) {
+    const container = document.getElementById(containerId);
+    if (!container) return;
+
+    const sectionItems = cachedAllLessons.filter(l => getLessonSection(l) === section);
+
+    container.innerHTML = MOES_GRADES.map(grade => {
+        const gradeItems = sectionItems.filter(l => normalizeLessonCategory(l.level) === grade.id);
+
+        const subFoldersHtml = subList.map(sub => {
+            const items = gradeItems.filter(l => getLessonSubCategory(l, section) === sub.id);
+            const leafHtml = items.length > 0
+                ? items.map(lesson => `
+                    <li class="menu-item" data-id="${lesson.id}">
+                        <a href="#" onclick="switchLessonView(${lesson.id}); return false;">
+                            <span class="menu-icon">${sub.icon}</span>
+                            <span>${escapeHtml(lesson.title)}</span>
+                        </a>
+                    </li>
+                `).join("")
+                : `<li class="menu-placeholder">Trống</li>`;
+
+            return `
+                <li class="tree-sub-folder" data-section="${section}" data-grade="${grade.id}" data-sub="${sub.id}">
+                    <button type="button" class="tree-sub-btn" onclick="handleSubFolderClick('${section}', '${grade.id}', '${sub.id}')">
+                        <span class="tree-folder-left"><span>${sub.icon}</span><span>${sub.label}</span></span>
+                        <span class="tree-folder-meta">
+                            <span class="tree-count-badge">${items.length}</span>
+                            <span class="tree-arrow">▶</span>
+                        </span>
+                    </button>
+                    <ul class="tree-leaf-list">${leafHtml}</ul>
+                </li>
+            `;
+        }).join("");
+
+        return `
+            <li class="tree-folder-item" data-section="${section}" data-grade="${grade.id}">
+                <button type="button" class="tree-folder-btn" onclick="toggleGradeFolderOnly('${section}', '${grade.id}')">
+                    <span class="tree-folder-left"><span>${grade.icon}</span><span>${grade.label}</span></span>
+                    <span class="tree-folder-meta">
+                        <span class="tree-count-badge">${gradeItems.length}</span>
+                        <span class="tree-arrow">▶</span>
+                    </span>
+                </button>
+                <ul class="tree-sublist">${subFoldersHtml}</ul>
+            </li>
+        `;
+    }).join("");
+}
+
+function renderThptqgTree(containerId) {
+    const container = document.getElementById(containerId);
+    if (!container) return;
+
+    const thptqgItems = cachedAllLessons.filter(l => getLessonSection(l) === "thptqg");
+
+    container.innerHTML = THPTQG_SUBS.map(sub => {
+        const items = thptqgItems.filter(l => getLessonSubCategory(l, "thptqg") === sub.id);
+        const leafHtml = items.length > 0
+            ? items.map(lesson => `
+                <li class="menu-item" data-id="${lesson.id}">
+                    <a href="#" onclick="switchLessonView(${lesson.id}); return false;">
+                        <span class="menu-icon">${sub.icon}</span>
+                        <span>${escapeHtml(lesson.title)}</span>
                     </a>
                 </li>
             `).join("")
             : `<li class="menu-placeholder">Chưa có nội dung.</li>`;
 
         return `
-            <li class="tree-folder-item" data-tree-type="${type}" data-cat-id="${cat.id}">
-                <button type="button" class="tree-folder-btn" onclick="selectCategoryFolder('${type}', '${cat.id}')">
-                    <span class="tree-folder-left">
-                        <span>${cat.icon}</span>
-                        <span>${cat.label}</span>
-                    </span>
+            <li class="tree-folder-item" data-section="thptqg" data-grade="on-thptqg" data-sub="${sub.id}">
+                <button type="button" class="tree-folder-btn" onclick="handleFolderClick('thptqg', 'on-thptqg', '${sub.id}')">
+                    <span class="tree-folder-left"><span>${sub.icon}</span><span>${sub.label}</span></span>
                     <span class="tree-folder-meta">
                         <span class="tree-count-badge">${items.length}</span>
                         <span class="tree-arrow">▶</span>
                     </span>
                 </button>
-                <ul class="tree-sublist">
-                    ${subItemsHtml}
-                </ul>
+                <ul class="tree-sublist">${leafHtml}</ul>
             </li>
         `;
     }).join("");
 }
 
-function expandSidebarFolderOnly(type, catId) {
-    document.querySelectorAll(".tree-folder-item").forEach(el => {
-        const match = el.dataset.treeType === type && el.dataset.catId === catId;
-        el.classList.toggle("open", match);
-    });
+function toggleGradeFolderOnly(section, gradeId) {
+    const target = document.querySelector(`.tree-folder-item[data-section="${section}"][data-grade="${gradeId}"]`);
+    const wasOpen = target && target.classList.contains("open");
+    document.querySelectorAll(".tree-folder-item").forEach(el => el.classList.remove("open"));
+    if (!wasOpen && target) {
+        target.classList.add("open");
+    }
 }
 
-function selectCategoryFolder(type, catId) {
-    const folderEl = document.querySelector(`.tree-folder-item[data-tree-type="${type}"][data-cat-id="${catId}"]`);
-    const isAlreadyOpen = folderEl && folderEl.classList.contains("open");
+function handleSubFolderClick(section, gradeId, subId) {
+    const subEl = document.querySelector(`.tree-sub-folder[data-section="${section}"][data-grade="${gradeId}"][data-sub="${subId}"]`);
+    const wasOpen = subEl && subEl.classList.contains("open");
+    document.querySelectorAll(".tree-sub-folder").forEach(el => el.classList.remove("open"));
 
-    //! Nếu mục này đang mở -> nhấn lần nữa sẽ đóng lại
-    if (isAlreadyOpen) {
-        folderEl.classList.remove("open");
-        activeTreeState = { type: null, catId: null };
+    if (wasOpen) {
+        activeTreeState = { section: null, gradeId: null, subId: null };
         return;
     }
-    activeTreeState = { type, catId };
-    expandSidebarFolderOnly(type, catId);
+    if (subEl) subEl.classList.add("open");
+    renderCategoryViewport(section, gradeId, subId);
+}
 
+function handleFolderClick(section, gradeId, subId) {
+    const selector = subId !== "all"
+        ? `.tree-folder-item[data-section="${section}"][data-sub="${subId}"]`
+        : `.tree-folder-item[data-section="${section}"][data-grade="${gradeId}"]`;
+    const folderEl = document.querySelector(selector);
+    const wasOpen = folderEl && folderEl.classList.contains("open");
+
+    document.querySelectorAll(".tree-folder-item").forEach(el => el.classList.remove("open"));
+    if (wasOpen) {
+        activeTreeState = { section: null, gradeId: null, subId: null };
+        return;
+    }
+    if (folderEl) folderEl.classList.add("open");
+    renderCategoryViewport(section, gradeId, subId);
+}
+
+function restoreActiveTreeNodes() {
+    const { section, gradeId, subId } = activeTreeState;
+    document.querySelectorAll(".tree-folder-item, .tree-sub-folder").forEach(el => el.classList.remove("open"));
+
+    const folderSelector = (section === "thptqg" && subId)
+        ? `.tree-folder-item[data-section="thptqg"][data-sub="${subId}"]`
+        : `.tree-folder-item[data-section="${section}"][data-grade="${gradeId}"]`;
+    document.querySelector(folderSelector)?.classList.add("open");
+
+    if (subId && subId !== "all" && section !== "thptqg") {
+        document.querySelector(`.tree-sub-folder[data-section="${section}"][data-grade="${gradeId}"][data-sub="${subId}"]`)?.classList.add("open");
+    }
+}
+
+function renderCategoryViewport(section, gradeId, subId) {
+    activeTreeState = { section, gradeId, subId };
     document.querySelectorAll(".menu-item").forEach(item => item.classList.remove("active"));
     closeSidebarExplicitly();
 
@@ -709,48 +890,64 @@ function selectCategoryFolder(type, catId) {
     if (!viewport) return;
     viewport.classList.remove("bare-canvas");
 
-    const catInfo = MOES_CATEGORIES.find(c => c.id === catId) || MOES_CATEGORIES[3];
-    const isExercise = type === "exercise";
-    const items = cachedAllLessons.filter(l =>
-        (isExercise ? l.type === "exercise" : l.type !== "exercise") &&
-        normalizeLessonCategory(l.level) === catId
-    );
+    const sectionTitles = {
+        placement: "🎯 KIỂM TRA TRÌNH ĐỘ (ĐẦU VÀO)",
+        theory: "📚 CHUYÊN ĐỀ TỪ VỰNG & NGỮ PHÁP",
+        skills: "🧩 BÀI TẬP LUYỆN TẬP 4 KỸ NĂNG",
+        assessment: "🏆 ĐÁNH GIÁ KẾT QUẢ HỌC TẬP",
+        thptqg: "🎓 ÔN LUYỆN THPT QUỐC GIA"
+    };
+
+    const gradeObj = MOES_GRADES.find(g => g.id === gradeId) || { label: "Ôn THPTQG", icon: "🎓" };
+    const allSubs = [...THEORY_SUBS, ...SKILL_SUBS, ...THPTQG_SUBS];
+    const subObj = allSubs.find(s => s.id === subId);
+
+    const items = cachedAllLessons.filter(l => {
+        if (getLessonSection(l) !== section) return false;
+        if (section !== "thptqg" && normalizeLessonCategory(l.level) !== gradeId) return false;
+        if (subId && subId !== "all" && getLessonSubCategory(l, section) !== subId) return false;
+        return true;
+    });
 
     const isAdmin = isCurrentUserAdmin();
+    const headingText = subObj ? `${gradeObj.label} — ${subObj.icon} ${subObj.label}` : `${gradeObj.icon} ${gradeObj.label}`;
 
     const cardsHtml = items.length > 0
         ? `<div class="category-lessons-grid">
-            ${items.map(item => `
-                <div class="category-lesson-card" onclick="switchLessonView(${item.id})">
-                    <div>
-                        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px;">
-                            <span class="custom-quiz-badge" style="margin:0;">${catInfo.icon} ${catInfo.label}</span>
-                            ${isExercise ? `<span style="font-size:0.78rem; font-weight:700; color:var(--warning);">⏱️ ${item.time_limit || 15} phút</span>` : ""}
+            ${items.map(item => {
+                const isTest = isTestLessonType(item.type);
+                return `
+                    <div class="category-lesson-card" onclick="switchLessonView(${item.id})">
+                        <div>
+                            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px;">
+                                <span class="custom-quiz-badge" style="margin:0;">${subObj ? subObj.label : gradeObj.label}</span>
+                                ${isTest ? `<span style="font-size:0.78rem; font-weight:700; color:var(--warning);">⏱️ ${item.time_limit || 15} phút</span>` : ""}
+                            </div>
+                            <div style="font-weight:700; font-size:1rem; color:var(--text-main); line-height:1.4; margin-bottom:6px;">
+                                ${escapeHtml(item.title)}
+                            </div>
+                            <div style="font-size:0.83rem; color:var(--text-muted); line-height:1.45;">
+                                ${escapeHtml(item.summary) || (isTest ? "Nhấn để xem cấu trúc đề và bắt đầu làm bài." : "Nhấn để xem nội dung chi tiết.")}
+                            </div>
                         </div>
-                        <div style="font-weight:700; font-size:1rem; color:var(--text-main); line-height:1.4; margin-bottom:6px;">
-                            ${isExercise ? "📝" : "📘"} ${escapeHtml(item.title)}
-                        </div>
-                        <div style="font-size:0.83rem; color:var(--text-muted); line-height:1.45;">
-                            ${escapeHtml(item.summary) || (isExercise ? "Nhấn để xem cấu trúc đề và bắt đầu làm bài." : "Nhấn để xem chi tiết chuyên đề ngữ pháp.")}
+                        <div style="display:flex; justify-content:space-between; align-items:center; padding-top:8px; border-top:1px solid var(--border-color);">
+                            <span style="color:var(--primary); font-weight:700; font-size:0.84rem;">${isTest ? "Vào luyện tập →" : "Xem bài học →"}</span>
+                            ${isAdmin ? `<button type="button" class="btn btn-sm btn-danger" onclick="event.stopPropagation(); deleteLesson(${item.id})">🗑️</button>` : ""}
                         </div>
                     </div>
-                    <div style="display:flex; justify-content:space-between; align-items:center; padding-top:8px; border-top:1px solid var(--border-color);">
-                        <span style="color:var(--primary); font-weight:700; font-size:0.84rem;">${isExercise ? "Vào phòng thi →" : "Xem bài học →"}</span>
-                        ${isAdmin ? `<button type="button" class="btn btn-sm btn-danger" onclick="event.stopPropagation(); deleteLesson(${item.id})">🗑️</button>` : ""}
-                    </div>
-                </div>
-            `).join("")}
+                `;
+            }).join("")}
         </div>`
         : `<div class="themed-panel-box" style="text-align:center; padding:2.5rem 1rem; margin-top:1rem; color:var(--text-muted);">
-            Chưa có ${isExercise ? "đề kiểm tra" : "chuyên đề ngữ pháp"} nào trong mục <b>${catInfo.label}</b>.
+            Chưa có nội dung nào trong mục <b>${headingText}</b>.
             ${isAdmin ? `<div style="margin-top:12px;"><button class="btn btn-primary btn-sm" onclick="showUploadForm()">➕ Đăng tải ngay</button></div>` : ""}
         </div>`;
 
     viewport.innerHTML = `
         <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
             <div>
-                <span class="custom-quiz-badge">${isExercise ? "📝 KHO ĐỀ & BÀI KIỂM TRA" : "📚 CHUYÊN ĐỀ NGỮ PHÁP"}</span>
-                <h1 style="margin:0;">${catInfo.icon} Danh mục ${catInfo.label}</h1>
+                <span class="custom-quiz-badge">${sectionTitles[section] || ""}</span>
+                <h1 style="margin:0;">${headingText}</h1>
             </div>
             <span style="font-size:0.88rem; font-weight:700; color:var(--text-muted);">Tổng cộng: ${items.length} mục</span>
         </div>
@@ -762,6 +959,46 @@ function selectCategoryFolder(type, catId) {
 //! ==========================================
 //! 3. QUẢN TRỊ BÀI HỌC (CRUD & UPLOAD FILE)
 //! ==========================================
+
+
+function onUploadTypeChange() {
+    const val = document.getElementById("upload-lesson-type")?.value || "theory";
+    const gradeGroup = document.getElementById("upload-grade-group");
+    const subGroup = document.getElementById("upload-sub-group");
+    const subSelect = document.getElementById("upload-sub-category");
+    const exBlock = document.getElementById("exercise-settings-block");
+
+    if (gradeGroup) gradeGroup.style.display = (val === "thptqg") ? "none" : "block";
+    if (exBlock) exBlock.style.display = isTestLessonType(val) ? "block" : "none";
+
+    if (!subGroup || !subSelect) return;
+
+    if (val === "theory") {
+        subGroup.style.display = "block";
+        subSelect.innerHTML = `
+            <option value="grammar">📐 Ngữ pháp</option>
+            <option value="vocab">🔤 Từ vựng</option>
+        `;
+    } else if (val === "skill_practice") {
+        subGroup.style.display = "block";
+        subSelect.innerHTML = `
+            <option value="reading">📖 Reading (Đọc hiểu)</option>
+            <option value="speaking">🎙️ Speaking (Luyện nói)</option>
+            <option value="listening">🎧 Listening (Nghe hiểu)</option>
+            <option value="writing">✍️ Writing (Luyện viết)</option>
+        `;
+    } else if (val === "thptqg") {
+        subGroup.style.display = "block";
+        subSelect.innerHTML = `
+            <option value="mock-test">🎓 Đề luyện thi THPTQG</option>
+            <option value="theory">📚 Chuyên đề Tổng ôn THPTQG</option>
+        `;
+    } else {
+        subGroup.style.display = "none";
+        subSelect.innerHTML = `<option value="">Mặc định</option>`;
+    }
+}
+
 function showUploadForm(event) {
     if (event) {
         document.querySelectorAll('.menu-item').forEach(item => item.classList.remove('active'));
@@ -776,59 +1013,70 @@ function showUploadForm(event) {
     viewport.classList.remove('bare-canvas');
 
     viewport.innerHTML = `
-        <h1>➕ Đăng tải chuyên đề / Bài tập mới</h1>
+        <h1>➕ Đăng tải nội dung / Đề thi mới</h1>
         <hr class="themed-divider">
 
         <div id="uploadFormMessage" class="form-message" style="display:none; margin-bottom:1rem; padding:10px; border-radius:8px;"></div>
 
         <div class="form-group">
-            <label for="upload-lesson-level">Khối lớp / Danh mục *</label>
-            <select id="upload-lesson-level" class="form-control">
-                <option value="Lớp 10">📗 Lớp 10</option>
-                <option value="Lớp 11">📘 Lớp 11</option>
-                <option value="Lớp 12">📙 Lớp 12</option>
-                <option value="Ôn THPTQG" selected>🎓 Ôn THPTQG</option>
+            <label for="upload-lesson-type">1. Chọn chuyên mục trên Sidebar *</label>
+            <select id="upload-lesson-type" class="form-control" onchange="onUploadTypeChange()">
+                <option value="theory">📚 Chuyên đề Từ vựng & Ngữ pháp</option>
+                <option value="placement">🎯 Kiểm tra trình độ (Đánh giá đầu vào)</option>
+                <option value="skill_practice">🧩 Bài tập luyện tập (4 kỹ năng)</option>
+                <option value="assessment">🏆 Đánh giá kết quả học tập</option>
+                <option value="thptqg">🎓 Ôn luyện THPT Quốc gia</option>
             </select>
+        </div>
 
-            <label>Phân loại Upload *</label>
-            <div style="display:flex; gap:18px; margin-top:6px; flex-wrap: wrap; color:var(--text-main);">
-                <label style="display:inline-flex; align-items:center; gap:6px; cursor:pointer;">
-                    <input type="radio" name="lessonType" value="theory" checked onchange="document.getElementById('exercise-settings-block').style.display='none'"> 📚 Lý thuyết / Kiến thức
-                </label>
-                <label style="display:inline-flex; align-items:center; gap:6px; cursor:pointer;">
-                    <input type="radio" name="lessonType" value="exercise" onchange="document.getElementById('exercise-settings-block').style.display='block'"> 📝 Bài tập (Trích xuất câu hỏi & đáp án từ file)
-                </label>
+        <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap:12px; margin-bottom:1.25rem;">
+            <div id="upload-grade-group">
+                <label class="custom-quiz-label" for="upload-lesson-level">2. Khối lớp *</label>
+                <select id="upload-lesson-level" class="form-control">
+                    <option value="Lớp 10">📗 Lớp 10</option>
+                    <option value="Lớp 11">📘 Lớp 11</option>
+                    <option value="Lớp 12">📙 Lớp 12</option>
+                </select>
+            </div>
+
+            <div id="upload-sub-group">
+                <label class="custom-quiz-label" for="upload-sub-category">3. Phân mục / Kỹ năng *</label>
+                <select id="upload-sub-category" class="form-control" onchange="const exSel=document.getElementById('upload-exercise-type'); if(exSel && ['reading','speaking','listening','writing'].includes(this.value)) exSel.value=this.value;"></select>
             </div>
         </div>
 
         <div id="exercise-settings-block" style="display:none; background:var(--primary-soft); padding:15px; border-radius:12px; border:1px solid var(--primary-border); margin-bottom:1.5rem;">
             <div style="display:flex; gap:15px; flex-wrap: wrap;">
                 <div style="flex:2; min-width: 180px;">
-                    <label class="custom-quiz-label">Dạng bài trong file</label>
+                    <label class="custom-quiz-label">Cấu trúc đề trong file</label>
                     <select id="upload-exercise-type" class="form-control">
-                        <option value="mixed">Trắc nghiệm (4 đáp án / True-False)</option>
-                        <option value="reading">Reading (Đoạn văn & Câu hỏi trắc nghiệm)</option>
-                        <option value="writing">Writing (Tự luận / Viết lại câu)</option>
+                        <option value="mixed">Trắc nghiệm tổng hợp (4 đáp án / True-False)</option>
+                        <option value="listening">🎧 Listening (Bài nghe + Câu hỏi)</option>
+                        <option value="speaking">🎙️ Speaking (Đề luyện nói / Đọc đoạn văn)</option>
+                        <option value="reading">📖 Reading (Đoạn văn & Câu hỏi trắc nghiệm)</option>
+                        <option value="writing">✍️ Writing (Tự luận / Viết lại câu)</option>
                     </select>
                 </div>
                 <div style="flex:1; min-width: 140px;">
                     <label class="custom-quiz-label">Thời gian làm bài (Phút)</label>
-                    <input type="number" id="upload-time-limit" class="form-control" value="15" placeholder="VD: 15" min="1">
+                    <input type="number" id="upload-time-limit" class="form-control" value="15" min="1">
                 </div>
             </div>
             <div style="margin-top: 10px; font-size: 0.82rem; color: var(--primary);">
-                💡 Hệ thống sẽ bóc tách nguyên văn toàn bộ câu hỏi và đáp án có sẵn trong file PDF/DOCX.
+                💡 Hỗ trợ tải lên file <b>PDF, DOCX</b> để trích xuất câu hỏi, hoặc tải trực tiếp file âm thanh <b>MP3, WAV</b> cho bài Listening.
             </div>
         </div>
 
         <div class="form-group">
-            <label>Chọn file đính kèm (Bắt buộc) *</label>
-            <input type="file" id="upload-file" class="form-control" accept=".pdf,.doc,.docx,.ppt,.pptx">
+            <label>Chọn file đính kèm (PDF / DOCX / PPTX / MP3 / WAV) *</label>
+            <input type="file" id="upload-file" class="form-control" accept=".pdf,.doc,.docx,.ppt,.pptx,.mp3,.wav,.m4a,.ogg">
             <div id="fileSelectedPreview" style="margin-top:6px; color:var(--text-muted); font-size:0.85rem;"></div>
         </div>
 
         <button id="btnSubmitLesson" class="btn btn-success" style="padding:10px 18px;" onclick="submitSaveLesson(false)">🚀 Xác nhận lưu dữ liệu</button>
     `;
+
+    onUploadTypeChange();
 
     document.getElementById("upload-file")?.addEventListener("change", (e) => {
         const preview = document.getElementById("fileSelectedPreview");
@@ -848,14 +1096,15 @@ async function showEditForm(lessonId) {
     try {
         const response = await fetch(`${API_BASE}/api/lessons/${lessonId}`);
         const lesson = await response.json();
-
         if (!lesson) return alert("Không tìm thấy dữ liệu bài học.");
 
         const viewport = document.getElementById('lesson-viewport');
         if (!viewport) return;
 
+        const isTest = isTestLessonType(lesson.type);
         let contentEditHtml = "";
-        if (lesson.type === 'exercise') {
+
+        if (isTest) {
             try {
                 editingQuizItems = JSON.parse(lesson.quiz_data || "[]");
                 if (!Array.isArray(editingQuizItems)) editingQuizItems = [];
@@ -865,15 +1114,17 @@ async function showEditForm(lessonId) {
 
             contentEditHtml = `
                 <div class="form-group">
-                    <label>Danh sách câu hỏi & Đáp án</label>
+                    <label>Biên soạn nội dung 4 kỹ năng & Đáp án</label>
                     <div class="quiz-editor-toolbar">
-                        <span style="font-size: 0.85rem; color: var(--primary); font-weight: 600;">
-                            Tích nút tròn bên trái để chọn đáp án đúng
+                        <span style="font-size: 0.84rem; color: var(--primary); font-weight: 600;">
+                            Thêm khối bài nghe, câu hỏi nói, đọc hiểu hoặc trắc nghiệm:
                         </span>
                         <div style="display:flex; gap:6px; flex-wrap:wrap;">
-                            <button type="button" class="btn btn-sm btn-primary" onclick="addQuizEditorItem('question')">+ Trắc nghiệm</button>
-                            <button type="button" class="btn btn-sm" style="background:rgba(168, 85, 247, 0.2); color:#a855f7;" onclick="addQuizEditorItem('writing')">+ Tự luận</button>
-                            <button type="button" class="btn btn-sm" style="background:var(--warning-soft); color:var(--warning);" onclick="addQuizEditorItem('passage')">+ Đoạn văn</button>
+                            <button type="button" class="btn btn-sm" style="background:rgba(2, 132, 199, 0.2); color:var(--accent);" onclick="addQuizEditorItem('listening')">+ 🎧 Bài nghe</button>
+                            <button type="button" class="btn btn-sm" style="background:var(--success-soft); color:var(--success);" onclick="addQuizEditorItem('speaking')">+ 🎙️ Câu Nói</button>
+                            <button type="button" class="btn btn-sm" style="background:var(--warning-soft); color:var(--warning);" onclick="addQuizEditorItem('passage')">+ 📖 Đoạn văn</button>
+                            <button type="button" class="btn btn-sm btn-primary" onclick="addQuizEditorItem('question')">+ 📝 Trắc nghiệm</button>
+                            <button type="button" class="btn btn-sm" style="background:rgba(168, 85, 247, 0.2); color:#a855f7;" onclick="addQuizEditorItem('writing')">+ ✍️ Tự luận</button>
                         </div>
                     </div>
                     <div id="quiz-visual-editor-list"></div>
@@ -895,16 +1146,33 @@ async function showEditForm(lessonId) {
             <input type="hidden" id="edit-lesson-id" value="${lesson.id}">
             <input type="hidden" id="edit-lesson-type" value="${lesson.type || 'theory'}">
 
-            <div class="form-group">
-                <label for="upload-lesson-level">Khối lớp / Danh mục</label>
-                <select id="upload-lesson-level" class="form-control">
-                    <option value="Lớp 10" ${normalizeLessonCategory(lesson.level) === 'lop-10' ? 'selected' : ''}>📗 Lớp 10</option>
-                    <option value="Lớp 11" ${normalizeLessonCategory(lesson.level) === 'lop-11' ? 'selected' : ''}>📘 Lớp 11</option>
-                    <option value="Lớp 12" ${normalizeLessonCategory(lesson.level) === 'lop-12' ? 'selected' : ''}>📙 Lớp 12</option>
-                    <option value="Ôn THPTQG" ${normalizeLessonCategory(lesson.level) === 'on-thptqg' ? 'selected' : ''}>🎓 Ôn THPTQG</option>
-                </select>
+            <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap:12px; margin-bottom:1.25rem;">
+                <div>
+                    <label class="custom-quiz-label">Khối lớp / Danh mục</label>
+                    <select id="upload-lesson-level" class="form-control">
+                        <option value="Lớp 10" ${normalizeLessonCategory(lesson.level) === 'lop-10' ? 'selected' : ''}>📗 Lớp 10</option>
+                        <option value="Lớp 11" ${normalizeLessonCategory(lesson.level) === 'lop-11' ? 'selected' : ''}>📘 Lớp 11</option>
+                        <option value="Lớp 12" ${normalizeLessonCategory(lesson.level) === 'lop-12' ? 'selected' : ''}>📙 Lớp 12</option>
+                        <option value="Ôn THPTQG" ${normalizeLessonCategory(lesson.level) === 'on-thptqg' ? 'selected' : ''}>🎓 Ôn THPTQG</option>
+                    </select>
+                </div>
+                <div>
+                    <label class="custom-quiz-label">Nhãn kỹ năng / Phân mục (Keywords)</label>
+                    <select id="edit-lesson-keywords" class="form-control">
+                        <option value="${escapeHtml(lesson.keywords || '')}" selected>Giữ nguyên (${escapeHtml(lesson.keywords || 'Mặc định')})</option>
+                        <option value="reading">📖 Reading</option>
+                        <option value="speaking">🎙️ Speaking</option>
+                        <option value="listening">🎧 Listening</option>
+                        <option value="writing">✍️ Writing</option>
+                        <option value="vocab">🔤 Từ vựng</option>
+                        <option value="grammar">📐 Ngữ pháp</option>
+                        <option value="mock-test">🎓 Đề thi THPTQG</option>
+                    </select>
+                </div>
+            </div>
 
-                <label>Tên bài học / Bài tập</label>
+            <div class="form-group">
+                <label>Tiêu đề bài học / Đề thi</label>
                 <input type="text" id="upload-title" class="form-control" value="${escapeHtml(lesson.title) || ''}">
             </div>
 
@@ -912,7 +1180,7 @@ async function showEditForm(lessonId) {
 
             <div class="form-group">
                 <label>Cập nhật file đính kèm (Bỏ trống nếu giữ file cũ)</label>
-                <input type="file" id="upload-file" class="form-control" accept=".pdf,.doc,.docx,.ppt,.pptx">
+                <input type="file" id="upload-file" class="form-control" accept=".pdf,.doc,.docx,.ppt,.pptx,.mp3,.wav,.m4a,.ogg">
             </div>
 
             <div style="display: flex; gap: 8px; flex-wrap: wrap;">
@@ -921,7 +1189,7 @@ async function showEditForm(lessonId) {
             </div>
         `;
 
-        if (lesson.type === 'exercise') {
+        if (isTest) {
             renderQuizEditorList();
         }
     } catch (error) {
@@ -930,18 +1198,103 @@ async function showEditForm(lessonId) {
     }
 }
 
+async function uploadAudioForEditorItem(idx, fileInput) {
+    const file = fileInput?.files?.[0];
+    if (!file) return;
+    const token = getCleanToken();
+    const formData = new FormData();
+    formData.append("file", file);
+
+    const statusEl = document.getElementById(`audio-upload-status-${idx}`);
+    if (statusEl) statusEl.innerText = "⏳ Đang tải file âm thanh lên Drive...";
+
+    try {
+        const res = await fetch(`${API_BASE}/api/admin/upload-audio`, {
+            method: "POST",
+            headers: { "Authorization": `Bearer ${token}` },
+            body: formData
+        });
+        const data = await res.json();
+        if (res.ok && data.audio_url) {
+            editingQuizItems[idx].audio_url = data.audio_url;
+            if (statusEl) statusEl.innerText = `✅ Đã tải lên: ${data.file_name}`;
+            renderQuizEditorList();
+        } else {
+            if (statusEl) statusEl.innerText = `❌ Lỗi: ${data.detail || "Upload thất bại"}`;
+        }
+    } catch (e) {
+        if (statusEl) statusEl.innerText = "❌ Lỗi kết nối máy chủ.";
+    }
+}
+
 function renderQuizEditorList() {
     const container = document.getElementById("quiz-visual-editor-list");
     if (!container) return;
 
     if (editingQuizItems.length === 0) {
-        container.innerHTML = `<div class="themed-panel-box" style="text-align:center; color:var(--text-muted);">Chưa có câu hỏi nào. Nhấn nút bên trên để thêm.</div>`;
+        container.innerHTML = `<div class="themed-panel-box" style="text-align:center; color:var(--text-muted);">Chưa có nội dung nào. Nhấn các nút bên trên để thêm.</div>`;
         return;
     }
 
     let questionNumber = 1;
     container.innerHTML = editingQuizItems.map((item, idx) => {
         const type = item.type || (item.options ? 'question' : 'writing');
+
+        if (type === 'listening') {
+            return `
+                <div class="quiz-editor-item">
+                    <div class="quiz-editor-item-header">
+                        <span class="quiz-editor-badge listening">🎧 Khối Bài Nghe (Listening Audio / Script)</span>
+                        <button type="button" class="btn btn-sm btn-danger" onclick="removeQuizEditorItem(${idx})">🗑️ Xóa</button>
+                    </div>
+                    <div style="display:grid; grid-template-columns: 2fr 1fr; gap:10px; margin-bottom:10px;">
+                        <div>
+                            <label class="custom-quiz-label">Link file âm thanh (MP3/WAV) hoặc tải file lên:</label>
+                            <input type="text" class="form-control" placeholder="Dán link MP3 hoặc để trống nếu dùng giọng đọc AI từ Transcript..." value="${escapeHtml(item.audio_url || '')}" oninput="editingQuizItems[${idx}].audio_url = this.value">
+                        </div>
+                        <div>
+                            <label class="custom-quiz-label">Số lượt nghe tối đa:</label>
+                            <input type="number" class="form-control" min="1" max="10" value="${item.max_plays || 2}" oninput="editingQuizItems[${idx}].max_plays = Number(this.value) || 2">
+                        </div>
+                    </div>
+                    <div style="margin-bottom:10px;">
+                        <input type="file" accept=".mp3,.wav,.m4a,.ogg" onchange="uploadAudioForEditorItem(${idx}, this)" style="font-size:0.82rem;">
+                        <span id="audio-upload-status-${idx}" style="font-size:0.8rem; color:var(--primary); margin-left:8px;"></span>
+                    </div>
+                    <div>
+                        <label class="custom-quiz-label">Kịch bản bài nghe (Transcript — AI sẽ tự đọc nếu không có link MP3 & hiện sau khi nộp bài):</label>
+                        <textarea class="form-control" rows="4" placeholder="VD: [Speaker 1]: Good morning, how can I help you?&#10;[Speaker 2]: I'd like to book a ticket..." oninput="editingQuizItems[${idx}].transcript = this.value">${escapeHtml(item.transcript || '')}</textarea>
+                    </div>
+                </div>
+            `;
+        }
+
+        if (type === 'speaking') {
+            const currentLabel = `Câu ${questionNumber++}`;
+            return `
+                <div class="quiz-editor-item">
+                    <div class="quiz-editor-item-header">
+                        <span class="quiz-editor-badge speaking">🎙️ ${currentLabel} (Luyện nói / Speaking AI)</span>
+                        <button type="button" class="btn btn-sm btn-danger" onclick="removeQuizEditorItem(${idx})">🗑️ Xóa</button>
+                    </div>
+                    <div style="margin-bottom:10px;">
+                        <label class="custom-quiz-label">Hình thức chấm điểm:</label>
+                        <select class="form-control" onchange="editingQuizItems[${idx}].mode = this.value">
+                            <option value="qa" ${item.mode !== 'read_aloud' ? 'selected' : ''}>💬 Trả lời câu hỏi / Trình bày chủ đề (Q&A)</option>
+                            <option value="read_aloud" ${item.mode === 'read_aloud' ? 'selected' : ''}>🗣️ Đọc thành tiếng đoạn văn / câu mẫu (Read Aloud)</option>
+                        </select>
+                    </div>
+                    <div style="margin-bottom:10px;">
+                        <label class="custom-quiz-label">Đề bài / Đoạn văn cần nói:</label>
+                        <textarea class="form-control" rows="2" oninput="editingQuizItems[${idx}].prompt = this.value">${escapeHtml(item.prompt || item.question || '')}</textarea>
+                    </div>
+                    <div>
+                        <label class="custom-quiz-label">Bài mẫu tham khảo (Sample Answer):</label>
+                        <textarea class="form-control" rows="2" oninput="editingQuizItems[${idx}].sample_answer = this.value">${escapeHtml(item.sample_answer || item.correct_answer || '')}</textarea>
+                    </div>
+                </div>
+            `;
+        }
 
         if (type === 'passage') {
             return `
@@ -1032,7 +1385,11 @@ function updateQuizOptionText(itemIdx, optIdx, newValue) {
 }
 
 function addQuizEditorItem(type) {
-    if (type === 'passage') {
+    if (type === 'listening') {
+        editingQuizItems.push({ type: 'listening', audio_url: '', transcript: '', max_plays: 2 });
+    } else if (type === 'speaking') {
+        editingQuizItems.push({ type: 'speaking', mode: 'qa', prompt: '', sample_answer: '' });
+    } else if (type === 'passage') {
         editingQuizItems.push({ type: 'passage', content: '' });
     } else if (type === 'writing') {
         editingQuizItems.push({ type: 'writing', question: '', correct_answer: '', explanation: '' });
@@ -1061,6 +1418,7 @@ async function submitSaveLesson(isEdit = false) {
     let title = "Bài học mới";
     let lessonType = "theory";
     let timeLimit = 15;
+    let subCat = "";
 
     const fileInput = document.getElementById("upload-file");
     const file = fileInput?.files[0];
@@ -1068,31 +1426,36 @@ async function submitSaveLesson(isEdit = false) {
     if (isEdit) {
         title = document.getElementById("upload-title")?.value.trim() || title;
         lessonType = document.getElementById("edit-lesson-type")?.value || "theory";
+        subCat = document.getElementById("edit-lesson-keywords")?.value || "";
     } else {
         if (!file) {
             showUploadFormMessage("⚠️ Vui lòng chọn file đính kèm.", true);
             return;
         }
         title = file.name.split('.').slice(0, -1).join('.');
-        lessonType = document.querySelector('input[name="lessonType"]:checked')?.value || "theory";
+        lessonType = document.getElementById("upload-lesson-type")?.value || "theory";
+        subCat = document.getElementById("upload-sub-category")?.value || "";
         timeLimit = document.getElementById("upload-time-limit")?.value || 15;
     }
 
     const formData = new FormData();
-    const selectedLevel = document.getElementById("upload-lesson-level")?.value || "Ôn THPTQG";
+    const rawLevel = document.getElementById("upload-lesson-level")?.value || "Lớp 10";
+    const selectedLevel = (!isEdit && lessonType === "thptqg") ? "Ôn THPTQG" : rawLevel;
+    const finalLessonType = (!isEdit && lessonType === "thptqg" && subCat === "theory") ? "theory" : lessonType;
+
     formData.append("title", title);
     formData.append("level", selectedLevel);
     formData.append("summary", "");
-    formData.append("keywords", "");
-    formData.append("lesson_type", lessonType);
+    formData.append("keywords", subCat);
+    formData.append("lesson_type", finalLessonType);
 
-    if (lessonType === "exercise" && !isEdit) {
+    if (isTestLessonType(finalLessonType) && !isEdit) {
         formData.append("time_limit", timeLimit);
         formData.append("exercise_type", document.getElementById("upload-exercise-type")?.value || "mixed");
     }
 
     if (isEdit) {
-        if (lessonType === 'exercise') {
+        if (isTestLessonType(finalLessonType)) {
             formData.append("quiz_data", JSON.stringify(editingQuizItems));
         } else {
             formData.append("content", document.getElementById("edit-content")?.value || "");
@@ -1103,7 +1466,7 @@ async function submitSaveLesson(isEdit = false) {
 
     const btnId = isEdit ? "btnSubmitEdit" : "btnSubmitLesson";
     const btn = document.getElementById(btnId);
-    if (btn) { btn.disabled = true; btn.innerText = isEdit ? "Đang cập nhật..." : "Đang tải lên & trích xuất đề..."; }
+    if (btn) { btn.disabled = true; btn.innerText = isEdit ? "Đang cập nhật..." : "Đang tải lên & xử lý..."; }
 
     let url = isEdit ? `${API_BASE}/api/lessons/${document.getElementById("edit-lesson-id")?.value}` : `${API_BASE}/api/lessons`;
     let method = isEdit ? 'PUT' : 'POST';
@@ -1121,9 +1484,9 @@ async function submitSaveLesson(isEdit = false) {
                 await loadSidebarLessons(true);
                 switchLessonView(document.getElementById("edit-lesson-id")?.value);
             } else {
-                showUploadFormMessage("🎉 Tải lên và trích xuất câu hỏi + đáp án thành công!", false);
+                showUploadFormMessage("🎉 Lưu dữ liệu thành công!", false);
                 await loadSidebarLessons(true);
-                setTimeout(() => switchLessonView('all'), 1500);
+                setTimeout(() => switchLessonView('all'), 1400);
             }
         } else {
             const errData = await response.json();
@@ -1136,7 +1499,7 @@ async function submitSaveLesson(isEdit = false) {
         if (btn) { btn.disabled = false; btn.innerText = isEdit ? "💾 Cập nhật thay đổi" : "🚀 Xác nhận lưu dữ liệu"; }
     }
 }
-
+// 
 function showUploadFormMessage(text, isError) {
     const el = document.getElementById("uploadFormMessage");
     if (!el) return;
@@ -1173,6 +1536,8 @@ async function deleteLesson(lessonId) {
 //! ==========================================
 //! 4. SMART SEARCH
 //! ==========================================
+
+
 function speakEnglishWord(word) {
     if (!('speechSynthesis' in window) || !word) return;
     window.speechSynthesis.cancel();
@@ -1300,6 +1665,8 @@ function formatAIResponse(rawResponse) {
 //! ==========================================
 //! 5. AI CHAT
 //! ==========================================
+
+
 async function sendChatMessage() {
     const token = getCleanToken();
     if (!token) return alert("Phiên làm việc đã hết hạn. Vui lòng đăng nhập lại.");
@@ -1344,6 +1711,8 @@ async function sendChatMessage() {
 //! ==========================================
 //! 6. THÔNG TIN HỌC VIÊN & LỊCH SỬ
 //! ==========================================
+
+
 async function showProfileView() {
     const userInfoRaw = localStorage.getItem('user_info');
     const token = getCleanToken();
@@ -1473,6 +1842,7 @@ async function showProfileView() {
 //! ==========================================
 //! 7. FLASHCARD TỪ VỰNG
 //! ==========================================
+
 function flashcardPlaceholderStyle(word) {
     const colors = ["#3b82f6", "#8b5cf6", "#ec4899", "#f59e0b", "#16a34a", "#0ea5e9", "#ef4444"];
     const idx = (word || "?").charCodeAt(0) % colors.length;
@@ -2109,53 +2479,45 @@ function renderExerciseLobby(lesson, viewport, isAdmin = false) {
         quizList = JSON.parse(lesson.quiz_data || "[]");
         if (!Array.isArray(quizList)) quizList = [];
     } catch (e) {
-        viewport.innerHTML = `<p style="color:var(--danger);">❌ Lỗi dữ liệu bài tập hoặc đề chưa có câu hỏi.</p>`;
+        viewport.innerHTML = `<p style="color:var(--danger);">❌ Lỗi dữ liệu đề bài.</p>`;
         return;
     }
 
-    const questionItems = quizList.filter(q => q.type !== 'passage');
+    const questionItems = quizList.filter(q => q.type !== 'passage' && q.type !== 'listening');
     const totalQuestions = questionItems.length;
 
+    const hasListening = quizList.some(q => q.type === 'listening');
+    const hasSpeaking = questionItems.some(q => q.type === 'speaking');
     const hasPassage = quizList.some(q => q.type === 'passage');
-    const hasWriting = questionItems.some(q => q.type === 'writing' || !Array.isArray(q.options));
-    const hasMCQ = questionItems.some(q => q.type !== 'writing' && Array.isArray(q.options));
+    const hasWriting = questionItems.some(q => q.type === 'writing' || (!Array.isArray(q.options) && q.type !== 'speaking'));
+    const hasMCQ = questionItems.some(q => q.type !== 'writing' && q.type !== 'speaking' && Array.isArray(q.options));
 
     const structureTags = [];
-    if (hasMCQ) structureTags.push("Trắc nghiệm");
-    if (hasPassage) structureTags.push("Đọc hiểu");
-    if (hasWriting) structureTags.push("Tự luận / Viết");
+    if (hasListening) structureTags.push("🎧 Listening");
+    if (hasSpeaking) structureTags.push("🎙️ Speaking");
+    if (hasPassage || hasMCQ) structureTags.push("📖 Reading / Trắc nghiệm");
+    if (hasWriting) structureTags.push("✍️ Writing");
     const structureText = structureTags.length > 0 ? structureTags.join(" • ") : "Tổng hợp";
 
-    const timeText = (lesson.time_limit && lesson.time_limit > 0)
-        ? `${lesson.time_limit} phút`
-        : "Không giới hạn";
-
-    const descriptionText = (lesson.summary && lesson.summary.trim())
-        ? escapeHtml(lesson.summary)
-        : `Bài kiểm tra gồm <b>${totalQuestions} câu hỏi</b> (${structureText}). Hãy đọc kỹ yêu cầu từng câu trước khi chọn hoặc nhập đáp án.`;
-
+    const timeText = (lesson.time_limit && lesson.time_limit > 0) ? `${lesson.time_limit} phút` : "Không giới hạn";
     pendingExerciseSession = { lesson, isAdmin };
 
-    let adminQuickBar = "";
-    if (isAdmin) {
-        adminQuickBar = `
-            <div style="display:flex; justify-content:flex-end; gap:8px; margin-bottom:12px; flex-wrap:wrap;">
-                <button class="btn btn-sm" style="background:var(--warning); color:#fff;" onclick="showEditForm(${lesson.id})">✏️ Sửa đề & đáp án</button>
-                <button class="btn btn-sm btn-danger" onclick="deleteLesson(${lesson.id})">🗑️ Xóa đề</button>
-            </div>
-        `;
-    }
+    let adminQuickBar = isAdmin ? `
+        <div style="display:flex; justify-content:flex-end; gap:8px; margin-bottom:12px; flex-wrap:wrap;">
+            <button class="btn btn-sm" style="background:var(--warning); color:#fff;" onclick="showEditForm(${lesson.id})">✏️ Biên soạn đề & Audio</button>
+            <button class="btn btn-sm btn-danger" onclick="deleteLesson(${lesson.id})">🗑️ Xóa đề</button>
+        </div>
+    ` : "";
 
     viewport.innerHTML = `
         <div class="exam-lobby-wrapper">
             <div class="exam-lobby-header">
-                <div class="exam-lobby-badge">📝 Thông tin bài kiểm tra</div>
+                <div class="exam-lobby-badge">📝 Thông tin bài luyện tập / kiểm tra</div>
                 <h1 class="exam-lobby-title">${escapeHtml(lesson.title)}</h1>
             </div>
 
             <div class="exam-lobby-body">
                 ${adminQuickBar}
-
                 <div class="exam-lobby-stats">
                     <div class="exam-stat-box">
                         <div class="exam-stat-icon">⏱️</div>
@@ -2169,34 +2531,25 @@ function renderExerciseLobby(lesson, viewport, isAdmin = false) {
                     </div>
                     <div class="exam-stat-box">
                         <div class="exam-stat-icon">🧩</div>
-                        <div class="exam-stat-value" style="font-size:0.95rem;">${structureText}</div>
-                        <div class="exam-stat-label">Hình thức</div>
+                        <div class="exam-stat-value" style="font-size:0.9rem;">${structureText}</div>
+                        <div class="exam-stat-label">Kỹ năng</div>
                     </div>
                 </div>
 
-                <div class="exam-lobby-info">
-                    <div style="font-weight:700; color:var(--primary); margin-bottom:4px;">📌 Nội dung & Hướng dẫn:</div>
-                    <div>${descriptionText}</div>
-                </div>
-
                 <ul class="exam-lobby-rules">
-                    <li>• Đồng hồ đếm ngược sẽ bắt đầu chạy ngay khi bạn nhấn <b>Bắt đầu làm bài</b>.</li>
-                    <li>• Hệ thống tự động nộp bài và chấm điểm khi hết thời gian quy định.</li>
-                    <li>• Sau khi nộp bài, bạn có thể xem đáp án đúng và giải thích chi tiết từng câu.</li>
+                    <li>• Với phần <b>Listening</b>, hệ thống giới hạn số lượt nghe theo quy định đề thi và chỉ hiện Transcript sau khi nộp bài.</li>
+                    <li>• Với phần <b>Speaking</b>, vui lòng cấp quyền Micro để ghi âm và nhận điểm đánh giá phát âm từ AI.</li>
                 </ul>
 
                 <div class="exam-lobby-actions">
-                    <button class="btn-start-exam" onclick="startSavedExercise()">
-                        🚀 Bắt đầu làm bài
-                    </button>
-                    <button class="btn btn-secondary" style="width:100%;" onclick="switchLessonView('all')">
-                        ← Quay lại danh sách bài học
-                    </button>
+                    <button class="btn-start-exam" onclick="startSavedExercise()">🚀 Bắt đầu làm bài</button>
+                    <button class="btn btn-secondary" style="width:100%;" onclick="switchLessonView('all')">← Quay lại Trang chủ</button>
                 </div>
             </div>
         </div>
     `;
 }
+
 
 function startSavedExercise() {
     if (!pendingExerciseSession) return;
@@ -2210,16 +2563,17 @@ function startSavedExercise() {
 //! ==========================================
 //! TỰ TẠO BÀI TẬP AI (HỌC VIÊN TỰ LUYỆN)
 //! ==========================================
-function selectCustomQuizGrade(gradeLabel) {
+
+function selectCustomQuizGrade(levelLabel) {
     const levelInput = document.getElementById("custom-quiz-level");
-    if (levelInput) levelInput.value = gradeLabel;
+    if (levelInput) levelInput.value = levelLabel;
 
     document.querySelectorAll(".ai-grade-tab").forEach(btn => {
-        btn.classList.toggle("active", btn.dataset.grade === gradeLabel);
+        btn.classList.toggle("active", btn.dataset.grade === levelLabel);
     });
 
     const chipsBox = document.getElementById("custom-quiz-chips-box");
-    const topics = AI_QUIZ_TOPICS_BY_GRADE[gradeLabel] || AI_QUIZ_TOPICS_BY_GRADE["Ôn THPTQG"];
+    const topics = AI_QUIZ_TOPICS_BY_LEVEL[levelLabel] || AI_QUIZ_TOPICS_BY_LEVEL["Pre-Intermediate"];
     if (chipsBox) {
         chipsBox.innerHTML = topics.map(tag => `
             <button type="button" class="quiz-topic-chip" onclick="document.getElementById('custom-quiz-topic').value='${tag}'">
@@ -2238,31 +2592,30 @@ function showCustomQuizView(event) {
     if (!viewport) return;
     viewport.classList.remove('bare-canvas');
 
-    const defaultGrade = "Ôn THPTQG";
+    const defaultLevel = "Pre-Intermediate";
 
     viewport.innerHTML = `
         <div class="custom-quiz-container">
             <div class="custom-quiz-header">
                 <span class="custom-quiz-badge">✨ AI WORKOUT GENERATOR</span>
                 <h1>Tự tạo bài tập luyện tập với AI</h1>
-                <p>Chọn khối lớp mục tiêu và nhập chủ đề bạn muốn ôn tập, AI sẽ thiết kế đề trắc nghiệm chuẩn cấu trúc kèm giải thích chi tiết.</p>
+                <p>Chọn trình độ mục tiêu và nhập chủ đề bạn muốn ôn tập, AI sẽ thiết kế đề trắc nghiệm chuẩn cấu trúc kèm giải thích chi tiết.</p>
             </div>
 
             <div class="custom-quiz-card">
-                <label class="custom-quiz-label">1. Chọn khối lớp / Mục tiêu ôn tập *</label>
-                <input type="hidden" id="custom-quiz-level" value="${defaultGrade}">
+                <label class="custom-quiz-label">1. Chọn trình độ (Level) *</label>
+                <input type="hidden" id="custom-quiz-level" value="${defaultLevel}">
                 <div class="ai-grade-tabs">
-                    <button type="button" class="ai-grade-tab" data-grade="Lớp 10" onclick="selectCustomQuizGrade('Lớp 10')">📗 Lớp 10</button>
-                    <button type="button" class="ai-grade-tab" data-grade="Lớp 11" onclick="selectCustomQuizGrade('Lớp 11')">📘 Lớp 11</button>
-                    <button type="button" class="ai-grade-tab" data-grade="Lớp 12" onclick="selectCustomQuizGrade('Lớp 12')">📙 Lớp 12</button>
-                    <button type="button" class="ai-grade-tab active" data-grade="Ôn THPTQG" onclick="selectCustomQuizGrade('Ôn THPTQG')">🎓 Ôn THPTQG</button>
+                    <button type="button" class="ai-grade-tab" data-grade="Elementary" onclick="selectCustomQuizGrade('Elementary')">🌱 Elementary</button>
+                    <button type="button" class="ai-grade-tab active" data-grade="Pre-Intermediate" onclick="selectCustomQuizGrade('Pre-Intermediate')">🌿 Pre-Intermediate</button>
+                    <button type="button" class="ai-grade-tab" data-grade="Intermediate" onclick="selectCustomQuizGrade('Intermediate')">🌳 Intermediate</button>
                 </div>
 
                 <div class="custom-quiz-grid">
                     <div>
                         <label class="custom-quiz-label" for="custom-quiz-topic">2. Chủ đề muốn luyện tập <span style="color: var(--danger);">*</span></label>
                         <input type="text" id="custom-quiz-topic" class="form-control"
-                            placeholder="VD: Câu điều kiện / Mệnh đề quan hệ..."
+                            placeholder="VD: Present Perfect / Conditional Sentences..."
                             onkeypress="if(event.key === 'Enter') generateAndStartCustomQuiz()">
                     </div>
                     <div>
@@ -2276,7 +2629,7 @@ function showCustomQuizView(event) {
                 </div>
 
                 <div class="custom-quiz-suggestions">
-                    <div class="custom-quiz-suggest-title">💡 Gợi ý chủ đề trọng tâm theo khối đã chọn:</div>
+                    <div class="custom-quiz-suggest-title">💡 Gợi ý chủ đề trọng tâm theo trình độ đã chọn:</div>
                     <div class="custom-quiz-chips" id="custom-quiz-chips-box"></div>
                 </div>
 
@@ -2287,7 +2640,7 @@ function showCustomQuizView(event) {
         </div>
     `;
 
-    selectCustomQuizGrade(defaultGrade);
+    selectCustomQuizGrade(defaultLevel);
 }
 
 async function generateAndStartCustomQuiz() {
@@ -2295,7 +2648,7 @@ async function generateAndStartCustomQuiz() {
     if (!token) return alert("Vui lòng đăng nhập để sử dụng tính năng tự tạo bài tập AI!");
 
     const topic = document.getElementById("custom-quiz-topic")?.value.trim();
-    const level = document.getElementById("custom-quiz-level")?.value || "THPT";
+    const level = document.getElementById("custom-quiz-level")?.value || "Pre-Intermediate";
     const numQuestions = parseInt(document.getElementById("custom-quiz-count")?.value || "10", 10);
 
     if (!topic) return alert("Vui lòng nhập chủ đề bài tập!");
@@ -2323,7 +2676,7 @@ async function generateAndStartCustomQuiz() {
 
         const virtualLesson = {
             id: 0,
-            title: `Luyện tập AI: ${data.topic || topic}`,
+            title: `Luyện tập AI (${level}): ${data.topic || topic}`,
             time_limit: numQuestions,
             quiz_data: JSON.stringify(data.quiz || [])
         };
@@ -2339,29 +2692,170 @@ async function generateAndStartCustomQuiz() {
     }
 }
 
-//! ==========================================
-//! GIAO DIỆN LÀM ĐỀ MỚI (CÓ THANH TIẾN ĐỘ & BẢNG CÂU HỎI)
-//! ==========================================
+
+function playListeningTranscriptTTS(idx, speed = 1.0) {
+    if (!('speechSynthesis' in window)) return alert("Trình duyệt không hỗ trợ đọc giọng nói.");
+    const box = document.getElementById(`listening-block-${idx}`);
+    if (!box) return;
+
+    const maxPlays = Number(box.dataset.maxPlays || 2);
+    let played = Number(box.dataset.playedCount || 0);
+    if (played >= maxPlays) {
+        return alert(`⚠️ Bạn đã sử dụng hết ${maxPlays} lượt nghe cho phần này!`);
+    }
+
+    played++;
+    box.dataset.playedCount = String(played);
+    const counterEl = document.getElementById(`listening-play-count-${idx}`);
+    if (counterEl) counterEl.innerText = `Lượt nghe: ${played}/${maxPlays}`;
+
+    const rawTranscript = box.dataset.transcript || "";
+    window.speechSynthesis.cancel();
+
+    const lines = rawTranscript.split(/\n+/).map(l => l.trim()).filter(Boolean);
+    const voices = window.speechSynthesis.getVoices().filter(v => v.lang.startsWith("en"));
+
+    lines.forEach((line, lineIdx) => {
+        const cleanText = line.replace(/^\[.*?\]:\s*/i, "");
+        const utter = new SpeechSynthesisUtterance(cleanText);
+        utter.lang = "en-US";
+        utter.rate = Number(speed) || 0.95;
+        const isSecondSpeaker = /speaker\s*2|woman|female|nữ|girl|b:/i.test(line) || (lineIdx % 2 === 1);
+        utter.pitch = isSecondSpeaker ? 1.18 : 0.92;
+        if (voices.length > 1) {
+            utter.voice = isSecondSpeaker ? voices[1] : voices[0];
+        }
+        window.speechSynthesis.speak(utter);
+    });
+}
+
+async function toggleSpeakingRecord(qNum) {
+    const btn = document.getElementById(`btn-rec-${qNum}`);
+    const statusEl = document.getElementById(`rec-status-${qNum}`);
+
+    if (activeMediaRecorder && activeMediaRecorder.state === "recording") {
+        activeMediaRecorder.stop();
+        return;
+    }
+
+    try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        const chunks = [];
+        const recorder = new MediaRecorder(stream);
+        activeMediaRecorder = recorder;
+
+        recorder.ondataavailable = (e) => {
+            if (e.data.size > 0) chunks.push(e.data);
+        };
+
+        recorder.onstop = () => {
+            stream.getTracks().forEach(t => t.stop());
+            const blob = new Blob(chunks, { type: recorder.mimeType || "audio/webm" });
+            speakingRecordings[qNum] = blob;
+
+            const audioUrl = URL.createObjectURL(blob);
+            const playback = document.getElementById(`rec-audio-${qNum}`);
+            if (playback) {
+                playback.src = audioUrl;
+                playback.classList.remove("hidden");
+            }
+            const evalBtn = document.getElementById(`btn-eval-speaking-${qNum}`);
+            if (evalBtn) evalBtn.classList.remove("hidden");
+
+            if (btn) {
+                btn.classList.remove("is-recording");
+                btn.innerHTML = "🔄 Ghi âm lại";
+            }
+            if (statusEl) statusEl.innerText = "✅ Đã lưu bản ghi âm. Bấm 'Chấm điểm AI' để xem nhận xét!";
+        };
+
+        recorder.start();
+        if (btn) {
+            btn.classList.add("is-recording");
+            btn.innerHTML = "⏹️ Dừng ghi âm";
+        }
+        if (statusEl) statusEl.innerText = "🔴 Đang thu âm giọng nói của bạn...";
+    } catch (err) {
+        alert("⚠️ Không thể truy cập Micro. Vui lòng cấp quyền Micro trên trình duyệt!");
+    }
+}
+
+async function evaluateSpeakingQuestionAI(qNum) {
+    const blob = speakingRecordings[qNum];
+    if (!blob) return alert("Vui lòng ghi âm câu trả lời trước!");
+
+    const token = getCleanToken();
+    if (!token) return alert("Vui lòng đăng nhập để dùng chấm điểm Speaking AI!");
+
+    const card = document.getElementById(`quiz-card-${qNum}`);
+    const evalBtn = document.getElementById(`btn-eval-speaking-${qNum}`);
+    const resultBox = document.getElementById(`speaking-eval-result-${qNum}`);
+
+    if (evalBtn) { evalBtn.disabled = true; evalBtn.innerText = "🤖 AI đang nghe & chấm điểm..."; }
+
+    const formData = new FormData();
+    formData.append("audio", blob, `speaking_q${qNum}.webm`);
+    formData.append("prompt_text", card?.dataset.speakingPrompt || "");
+    formData.append("mode", card?.dataset.speakingMode || "qa");
+    formData.append("sample_answer", card?.dataset.correctAnswer || "");
+    formData.append("token", token);
+
+    try {
+        const res = await fetch(`${API_BASE}/api/ai/speaking/evaluate`, {
+            method: "POST",
+            body: formData
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "Lỗi chấm điểm AI");
+
+        const scoreVal = Number(data.score || 0);
+        if (card) {
+            card.dataset.userAnswer = data.transcript || "[Đã ghi âm]";
+            card.dataset.speakingScore = String(scoreVal);
+        }
+
+        const qDot = document.getElementById(`q-dot-${qNum}`);
+        qDot?.classList.add("answered");
+
+        if (resultBox) {
+            resultBox.classList.remove("hidden");
+            resultBox.innerHTML = `
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+                    <strong style="color:var(--primary);">🎯 Kết quả đánh giá phát âm AI</strong>
+                    <span style="background:${scoreVal >= 6.5 ? 'var(--success-soft)' : 'var(--warning-soft)'}; color:${scoreVal >= 6.5 ? 'var(--success)' : 'var(--warning)'}; padding:3px 10px; border-radius:999px; font-weight:800;">
+                        Điểm: ${scoreVal.toFixed(1)} / 10
+                    </span>
+                </div>
+                <div style="margin-bottom:6px;"><b>🗣️ AI nghe được:</b> <em>"${escapeHtml(data.transcript || '')}"</em></div>
+                <div style="margin-bottom:6px;"><b>💡 Nhận xét phát âm & trôi chảy:</b> ${escapeHtml(data.pronunciation_feedback || '')}</div>
+                <div style="color:var(--success);"><b>✨ Gợi ý diễn đạt tự nhiên:</b> ${escapeHtml(data.improved_answer || '')}</div>
+            `;
+        }
+    } catch (e) {
+        alert("❌ " + e.message);
+    } finally {
+        if (evalBtn) { evalBtn.disabled = false; evalBtn.innerText = "🤖 Chấm lại bằng AI"; }
+    }
+}
+
 function renderSavedExercise(lesson, viewport, isAdmin = false) {
+    speakingRecordings = {};
     let quizList = [];
     try {
         quizList = JSON.parse(lesson.quiz_data);
     } catch (e) {
-        viewport.innerHTML = `<p style="color:var(--danger)">Lỗi tải dữ liệu bài tập hoặc bài tập trống.</p>`;
+        viewport.innerHTML = `<p style="color:var(--danger)">Lỗi tải dữ liệu bài tập.</p>`;
         return;
     }
 
-    const totalQuestions = quizList.filter(q => q.type !== 'passage').length;
+    const totalQuestions = quizList.filter(q => q.type !== 'passage' && q.type !== 'listening').length;
 
-    let adminActionsHtml = "";
-    if (isAdmin && lesson.id) {
-        adminActionsHtml = `
-            <div style="display: flex; gap: 6px; flex-shrink: 0;">
-                <button class="btn btn-sm" style="background:var(--warning); color:#fff;" onclick="showEditForm(${lesson.id})">✏️ Sửa đề</button>
-                <button class="btn btn-sm btn-danger" onclick="deleteLesson(${lesson.id})">🗑️ Xóa</button>
-            </div>
-        `;
-    }
+    let adminActionsHtml = (isAdmin && lesson.id) ? `
+        <div style="display: flex; gap: 6px; flex-shrink: 0;">
+            <button class="btn btn-sm" style="background:var(--warning); color:#fff;" onclick="showEditForm(${lesson.id})">✏️ Sửa đề</button>
+            <button class="btn btn-sm btn-danger" onclick="deleteLesson(${lesson.id})">🗑️ Xóa</button>
+        </div>
+    ` : "";
 
     const timerHtml = (lesson.time_limit && lesson.time_limit > 0)
         ? `<div id="exercise-timer-banner" class="exam-timer-pill">⏳ Còn lại: <span id="timer-countdown">${lesson.time_limit}:00</span></div>`
@@ -2384,9 +2878,7 @@ function renderSavedExercise(lesson, viewport, isAdmin = false) {
                     ${timerHtml}
                 </div>
             </div>
-            <div class="exam-q-palette" id="exam-q-palette">
-                ${paletteDotsHtml}
-            </div>
+            <div class="exam-q-palette" id="exam-q-palette">${paletteDotsHtml}</div>
         </div>
 
         <div id="exercise-container" data-topic="${escapeHtml(lesson.title)}"></div>
@@ -2395,9 +2887,7 @@ function renderSavedExercise(lesson, viewport, isAdmin = false) {
             <button id="btn-submit-exercise" class="btn btn-success" style="flex:1; padding:13px; font-size:0.95rem;" onclick="submitExercise()">
                 ✅ Nộp bài, Lưu điểm & Xem giải thích
             </button>
-            <button class="btn btn-secondary" style="padding:13px 18px;" onclick="switchLessonView('all')">
-                Thoát
-            </button>
+            <button class="btn btn-secondary" style="padding:13px 18px;" onclick="switchLessonView('all')">Thoát</button>
         </div>
     `;
 
@@ -2417,7 +2907,77 @@ function renderSavedExercise(lesson, viewport, isAdmin = false) {
         if (counterEl) counterEl.innerText = `Đã làm: ${answered}/${totalQuestions}`;
     };
 
-    quizList.forEach((q) => {
+    quizList.forEach((q, itemIdx) => {
+        if (q.type === 'listening') {
+            const maxPlays = q.max_plays || 2;
+            const hasAudioUrl = Boolean(q.audio_url && q.audio_url.trim());
+            const listeningDiv = document.createElement("div");
+            listeningDiv.className = "listening-box";
+            listeningDiv.id = `listening-block-${itemIdx}`;
+            listeningDiv.dataset.maxPlays = String(maxPlays);
+            listeningDiv.dataset.playedCount = "0";
+            listeningDiv.dataset.transcript = q.transcript || "";
+
+            listeningDiv.innerHTML = `
+                <div class="listening-header">
+                    <div style="font-weight:800; color:var(--primary); font-size:0.98rem;">🎧 Phần Nghe Hiểu (Listening Audio)</div>
+                    <span id="listening-play-count-${itemIdx}" style="font-size:0.8rem; font-weight:700; color:var(--warning); background:var(--warning-soft); padding:3px 10px; border-radius:999px;">
+                        Lượt nghe: 0/${maxPlays}
+                    </span>
+                </div>
+                ${hasAudioUrl ? `
+                    <div class="listening-controls">
+                        <audio id="audio-player-${itemIdx}" controls src="${escapeHtml(q.audio_url)}" style="flex:1; min-width:240px; height:38px;"></audio>
+                        <select class="listening-speed-select" onchange="document.getElementById('audio-player-${itemIdx}').playbackRate = Number(this.value)">
+                            <option value="0.75">Tốc độ 0.75x</option>
+                            <option value="1" selected>Chuẩn 1.0x</option>
+                            <option value="1.25">Nhanh 1.25x</option>
+                        </select>
+                    </div>
+                ` : `
+                    <div class="listening-controls">
+                        <button type="button" class="btn btn-primary btn-sm" onclick="playListeningTranscriptTTS(${itemIdx}, document.getElementById('tts-speed-${itemIdx}').value)">
+                            ▶️ Phát bài nghe (Giọng đọc AI)
+                        </button>
+                        <button type="button" class="btn btn-secondary btn-sm" onclick="window.speechSynthesis.cancel()">⏹️ Dừng</button>
+                        <select id="tts-speed-${itemIdx}" class="listening-speed-select">
+                            <option value="0.8">Chậm 0.8x</option>
+                            <option value="0.95" selected>Chuẩn 1.0x</option>
+                            <option value="1.15">Nhanh 1.15x</option>
+                        </select>
+                    </div>
+                `}
+                ${q.transcript ? `
+                    <div id="listening-transcript-${itemIdx}" class="listening-transcript-box ${isAdmin ? '' : 'hidden'}">
+                        <div style="font-weight:700; color:var(--accent); margin-bottom:4px;">📜 Transcript (Kịch bản bài nghe):</div>
+                        <div>${escapeHtml(q.transcript)}</div>
+                    </div>
+                ` : ''}
+            `;
+
+            container.appendChild(listeningDiv);
+
+            if (hasAudioUrl) {
+                const audioEl = document.getElementById(`audio-player-${itemIdx}`);
+                audioEl?.addEventListener("play", () => {
+                    if (audioEl.currentTime < 0.5) {
+                        let played = Number(listeningDiv.dataset.playedCount || 0);
+                        if (played >= maxPlays) {
+                            audioEl.pause();
+                            audioEl.currentTime = 0;
+                            alert(`⚠️ Bạn đã hết ${maxPlays} lượt nghe cho phần này!`);
+                            return;
+                        }
+                        played++;
+                        listeningDiv.dataset.playedCount = String(played);
+                        const cEl = document.getElementById(`listening-play-count-${itemIdx}`);
+                        if (cEl) cEl.innerText = `Lượt nghe: ${played}/${maxPlays}`;
+                    }
+                });
+            }
+            return;
+        }
+
         const card = document.createElement("div");
         card.className = "quiz-card";
 
@@ -2432,9 +2992,40 @@ function renderSavedExercise(lesson, viewport, isAdmin = false) {
         const currentNum = questionIdx++;
         card.id = `quiz-card-${currentNum}`;
         card.dataset.qNum = currentNum;
-        card.dataset.correctAnswer = q.correct_answer || q.answer || "";
+        card.dataset.correctAnswer = q.correct_answer || q.sample_answer || q.answer || "";
         card.dataset.explanation = q.explanation || "Chưa có lời giải thích.";
         card.dataset.type = q.type || 'question';
+
+        if (q.type === 'speaking') {
+            const promptText = q.prompt || q.question || "";
+            card.dataset.speakingPrompt = promptText;
+            card.dataset.speakingMode = q.mode || "qa";
+
+            card.innerHTML = `
+                <div class="quiz-q-header">
+                    <span class="quiz-q-badge" style="background:var(--success-soft); color:var(--success); border-color:var(--success);">🎙️ Câu ${currentNum} • Speaking</span>
+                    <div style="font-weight:600; font-size:0.98rem; line-height:1.55; color:var(--text-main);">${escapeHtml(promptText)}</div>
+                </div>
+                <div class="speaking-studio-box">
+                    <div class="speaking-controls-row">
+                        <button type="button" id="btn-rec-${currentNum}" class="btn-record-mic" onclick="toggleSpeakingRecord(${currentNum})">
+                            🎙️ Bắt đầu ghi âm
+                        </button>
+                        <audio id="rec-audio-${currentNum}" controls class="hidden" style="height:36px;"></audio>
+                        <button type="button" id="btn-eval-speaking-${currentNum}" class="btn btn-primary btn-sm hidden" onclick="evaluateSpeakingQuestionAI(${currentNum})">
+                            🤖 Chấm điểm phát âm AI
+                        </button>
+                    </div>
+                    <div id="rec-status-${currentNum}" style="font-size:0.8rem; color:var(--text-muted); margin-top:8px;">
+                        Nhấn nút đỏ để nói câu trả lời của bạn bằng tiếng Anh.
+                    </div>
+                    <div id="speaking-eval-result-${currentNum}" class="speaking-eval-card hidden"></div>
+                </div>
+                <div class="quiz-ans-box hidden"></div>
+            `;
+            container.appendChild(card);
+            return;
+        }
 
         const qHeader = document.createElement("div");
         qHeader.className = "quiz-q-header";
@@ -2502,9 +3093,10 @@ function renderSavedExercise(lesson, viewport, isAdmin = false) {
 }
 
 window.submitExercise = async function () {
-    if (exerciseTimerInterval) {
-        clearInterval(exerciseTimerInterval);
-    }
+    if (exerciseTimerInterval) clearInterval(exerciseTimerInterval);
+    window.speechSynthesis?.cancel();
+
+    document.querySelectorAll(".listening-transcript-box").forEach(el => el.classList.remove("hidden"));
 
     const timerbanner = document.getElementById("exercise-timer-banner");
     if (timerbanner) {
@@ -2540,11 +3132,26 @@ window.submitExercise = async function () {
 
         if (ansBox) ansBox.classList.remove("hidden");
 
-        if (card.dataset.type === 'writing' || !card.querySelector('.quiz-opt')) {
+        if (card.dataset.type === 'speaking') {
+            const spkScore = parseFloat(card.dataset.speakingScore || "0");
+            const isPass = spkScore >= 5.0 || Boolean(speakingRecordings[card.dataset.qNum]);
+            if (isPass) {
+                correctCount++;
+                qDot?.classList.add("correct");
+                card.style.border = "2px solid var(--success)";
+            } else {
+                qDot?.classList.add("wrong");
+                card.style.border = "2px solid var(--danger)";
+            }
+            if (ansBox) {
+                ansBox.style.color = "var(--primary)";
+                ansBox.innerHTML = `<strong>📖 Bài mẫu tham khảo:</strong><br><em>${escapeHtml(correctAns || "Chưa có bài mẫu.")}</em>`;
+            }
+        } else if (card.dataset.type === 'writing' || !card.querySelector('.quiz-opt')) {
             card.style.border = "2px solid var(--warning)";
             if (ansBox) {
                 ansBox.style.color = "var(--warning)";
-                ansBox.innerHTML = `<strong>Tự luận / Viết: Vui lòng tự đối chiếu kết quả</strong><br>Câu trả lời của bạn: <em>${escapeHtml(userAns)}</em><br><strong>Gợi ý: ${escapeHtml(correctAns)}</strong><br><span style="color:var(--text-muted); font-size:0.85rem;">💡 ${escapeHtml(explanation)}</span>`;
+                ansBox.innerHTML = `<strong>Tự luận / Viết:</strong><br>Bài làm của bạn: <em>${escapeHtml(userAns)}</em><br><strong>Đáp án gợi ý: ${escapeHtml(correctAns)}</strong><br><span style="color:var(--text-muted); font-size:0.85rem;">💡 ${escapeHtml(explanation)}</span>`;
             }
             if (userAns.length > 2) {
                 correctCount++;
@@ -2592,14 +3199,10 @@ window.submitExercise = async function () {
 
         if (response.ok) {
             const resultData = await response.json();
-            alert(`🎉 Lưu kết quả thành công! Bạn đạt ${correctCount}/${totalQuestions} câu (${percentage}%).`);
-
+            alert(`🎉 Hoàn thành! Bạn đạt ${correctCount}/${totalQuestions} câu (${percentage}%).`);
             const submitBtn = document.getElementById("btn-submit-exercise");
             if (submitBtn) submitBtn.disabled = true;
-
-            if (typeof handleStreakUpdate === 'function') {
-                handleStreakUpdate(resultData.streak);
-            }
+            if (typeof handleStreakUpdate === 'function') handleStreakUpdate(resultData.streak);
         } else {
             const errData = await response.json();
             alert(`⚠️ Không thể lưu kết quả: ${errData.detail || 'Lỗi server'}`);
@@ -2613,6 +3216,7 @@ window.submitExercise = async function () {
 //! ==========================================
 //! 9. QUẢN TRỊ NGƯỜI DÙNG (CHỈ DÀNH CHO ADMIN)
 //! ==========================================
+
 let allAdminUsersList = [];
 
 function isCurrentUserAdmin() {

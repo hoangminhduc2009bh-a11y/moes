@@ -89,9 +89,10 @@
                 <ul class="menu-list">
                     <li class="menu-item" data-id="admin-upload">
                         <a href="#" onclick="showUploadForm(event); return false;" class="menu-link-admin-add">
-                            <span class="menu-icon">➕</span> Thêm bài học / đề mới
+                            <span class="menu-icon">➕</span> Thêm nội dung / đề mới
                         </a>
                     </li>
+                    
                     <li class="menu-item" data-id="admin-users">
                         <a href="#" onclick="showAdminUsersView(event); return false;" class="menu-link-admin-user">
                             <span class="menu-icon">👥</span> Quản lý người dùng
@@ -122,16 +123,37 @@
             </div>
 
             <div class="sidebar-section">
-                <div class="sidebar-title">CHUYÊN ĐỀ NGỮ PHÁP</div>
-                <ul class="menu-list" id="dynamic-menu-lessons">
+                <div class="sidebar-title">KIỂM TRA TRÌNH ĐỘ (ĐẦU VÀO)</div>
+                <ul class="menu-list" id="dynamic-menu-placement">
                     <li class="menu-placeholder">Đang tải danh mục...</li>
                 </ul>
             </div>
 
             <div class="sidebar-section">
-                <div class="sidebar-title">KHO ĐỀ & BÀI KIỂM TRA</div>
-                <ul class="menu-list" id="dynamic-menu-exercises">
-                    <li class="menu-placeholder">Đang tải bài tập...</li>
+                <div class="sidebar-title">CHUYÊN ĐỀ TỪ VỰNG & NGỮ PHÁP</div>
+                <ul class="menu-list" id="dynamic-menu-theory">
+                    <li class="menu-placeholder">Đang tải chuyên đề...</li>
+                </ul>
+            </div>
+
+            <div class="sidebar-section">
+                <div class="sidebar-title">BÀI TẬP LUYỆN TẬP</div>
+                <ul class="menu-list" id="dynamic-menu-skills">
+                    <li class="menu-placeholder">Đang tải kỹ năng...</li>
+                </ul>
+            </div>
+
+            <div class="sidebar-section">
+                <div class="sidebar-title">ĐÁNH GIÁ KẾT QUẢ HỌC TẬP</div>
+                <ul class="menu-list" id="dynamic-menu-assessment">
+                    <li class="menu-placeholder">Đang tải bài đánh giá...</li>
+                </ul>
+            </div>
+
+            <div class="sidebar-section">
+                <div class="sidebar-title">ÔN LUYỆN THPT QUỐC GIA</div>
+                <ul class="menu-list" id="dynamic-menu-thptqg">
+                    <li class="menu-placeholder">Đang tải đề THPTQG...</li>
                 </ul>
             </div>
         </aside>
@@ -155,6 +177,7 @@
                         <div id="chat-box" class="chat-history">
                             <div class="chat-bubble chat-system">Xin chào! Mình là trợ lý AI của MOES. Bạn cần giải thích ngữ pháp, dịch câu hay chữa lỗi bài viết cứ nhắn nhé!</div>
                         </div>
+
                         <div class="chat-input-area">
                             <input type="text" id="chat-input" placeholder="Nhập câu hỏi cho AI..." onkeypress="if(event.key === 'Enter') sendChatMessage()">
                             <button class="btn btn-primary" onclick="sendChatMessage()">Gửi</button>
@@ -176,7 +199,7 @@
         </button>
     </div>
 
-    <!-- STREAK MODAL -->
+    <!-- !STREAK MODAL -->
     <div id="streak-congrats-overlay" class="streak-modal-overlay hidden" onclick="closeStreakCongrats(event)">
         <div class="streak-modal" onclick="event.stopPropagation()">
             <div class="streak-modal-fire">🔥</div>

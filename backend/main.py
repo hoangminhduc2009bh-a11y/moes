@@ -79,6 +79,12 @@ ALLOWED_MIME_TYPES = {
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx",
     "application/vnd.ms-powerpoint": ".ppt",
     "application/vnd.openxmlformats-officedocument.presentationml.presentation": ".pptx",
+    "audio/mpeg": ".mp3",
+    "audio/mp3": ".mp3",
+    "audio/wav": ".wav",
+    "audio/x-wav": ".wav",
+    "audio/ogg": ".ogg",
+    "audio/mp4": ".m4a",
 }
 
 
@@ -689,10 +695,6 @@ async def get_quiz_history(credentials: HTTPAuthorizationCredentials = Depends(s
 
 
 #! ==========================================
-#! LESSON MANAGEMENT (ADMIN & PUBLIC + DRIVE INTEGRATION)
-#! ==========================================
-
-#! ==========================================
 #! KIỂM TRA QUYỀN ADMIN & QUẢN LÝ NGƯỜI DÙNG
 #! ==========================================
 
@@ -996,6 +998,87 @@ def delete_flashcard_topic(
     db.commit()
     return {"status": "ok", "message": f"Đã xóa bộ thẻ '{clean_topic}' ({deleted_count} thẻ)."}
 
+
+#! ==========================================
+#! SPEAKING AI EVALUATION & ADMIN AUDIO UPLOAD
+#! ==========================================
+
+@app.post("/api/ai/speaking/evaluate")
+async def evaluate_speaking_audio(
+    audio: UploadFile = File(...),
+    prompt_text: str = Form(...),
+    mode: str = Form("qa"),
+    sample_answer: str = Form(""),
+    token: str = Form(...)
+):
+    clean_token = token.replace("Bearer ", "").strip()
+    try:
+        jwt.decode(clean_token, JWT_SECRET, algorithms=[JWT_ALGORITHM])
+    except jwt.PyJWTError:
+        raise HTTPException(status_code=401, detail="Vui lòng đăng nhập để sử dụng chấm điểm Speaking AI.")
+
+    audio_bytes = await audio.read()
+    if not audio_bytes or len(audio_bytes) < 500:
+        raise HTTPException(status_code=400, detail="File ghi âm quá ngắn hoặc không có âm thanh.")
+
+    b64_audio = base64.b64encode(audio_bytes).decode("utf-8")
+    mime_type = audio.content_type or "audio/webm"
+
+    eval_instruction = f"""
+    Bạn là giám khảo chấm thi Speaking tiếng Anh (chuẩn THPT Quốc gia & IELTS) cho học sinh Việt Nam.
+    - Chế độ bài thi: {"Đọc thành tiếng (Read Aloud)" if mode == "read_aloud" else "Trả lời câu hỏi / Trình bày (Q&A)"}
+    - Đề bài / Văn bản gốc: "{prompt_text}"
+    - Bài mẫu tham khảo: "{sample_answer}"
+
+    Hãy nghe kỹ đoạn ghi âm của học sinh và trả về DUY NHẤT 1 object JSON sạch với cấu trúc sau:
+    {{
+        "transcript": "Chép lại chính xác những gì học sinh đã nói bằng tiếng Anh (nếu không nghe rõ ghi '[Không rõ âm thanh]')",
+        "score": 8.0,
+        "pronunciation_feedback": "Nhận xét chi tiết bằng tiếng Việt về phát âm từng từ (chỉ rõ từ nào phát âm sai/thiếu âm cuối), ngữ điệu, độ trôi chảy và mức độ bám sát đề bài.",
+        "improved_answer": "Gợi ý câu trả lời tự nhiên, chuẩn xác hơn bằng tiếng Anh"
+    }}
+    Lưu ý: "score" là số thực thang điểm từ 0.0 đến 10.0.
+    """
+
+    payload_body = {
+        "contents": [{
+            "role": "user",
+            "parts": [
+                {"text": eval_instruction},
+                {"inlineData": {"mimeType": mime_type, "data": b64_audio}}
+            ]
+        }],
+        "generationConfig": {"response_mime_type": "application/json"}
+    }
+
+    try:
+        raw_res = await call_gemini_api(payload_body, timeout=45.0)
+        start_idx = raw_res.find("{")
+        end_idx = raw_res.rfind("}")
+        if start_idx != -1 and end_idx != -1:
+            return json.loads(raw_res[start_idx:end_idx + 1])
+        raise ValueError("JSON không hợp lệ từ AI")
+    except HTTPException as http_e:
+        raise http_e
+    except Exception as e:
+        print("❌ Lỗi chấm Speaking AI:", str(e))
+        raise HTTPException(status_code=500, detail="Không thể phân tích giọng nói lúc này. Vui lòng thử lại.")
+
+
+@app.post("/api/admin/upload-audio")
+async def admin_upload_listening_audio(
+    file: UploadFile = File(...),
+    _admin_id: int = Depends(get_admin_user)
+):
+    if not file or not file.filename:
+        raise HTTPException(status_code=400, detail="Chưa chọn file âm thanh.")
+    file_bytes = await file.read()
+    validate_upload(file.filename, file.content_type, len(file_bytes))
+    res = upload_file_to_drive(file_bytes, file.filename, file.content_type)
+    direct_url = f"https://drive.google.com/uc?export=download&id={res['drive_file_id']}"
+    return {"audio_url": direct_url, "file_name": res["file_name"]}
+
+
 #! ==========================================
 #! CẤU HÌNH TRANG CHỦ (ADMIN CHỈNH SỬA)
 #! ==========================================
@@ -1194,85 +1277,114 @@ async def create_lesson(
     quiz_data_json = None
     actual_question_count = question_count
     
-    if lesson_type == "exercise":
-        extracted_text = ""
-        try:
-            if file.filename.lower().endswith('.pdf'):
-                pdf_reader = PyPDF2.PdfReader(io.BytesIO(file_bytes))
-                for page in pdf_reader.pages:
-                    extracted_text += (page.extract_text() or "") + "\n"
-            elif file.filename.lower().endswith('.docx'):
-                doc = docx.Document(io.BytesIO(file_bytes))
-                for para in doc.paragraphs:
-                    extracted_text += para.text + "\n"
-                # Đọc thêm bảng nếu đáp án hoặc câu hỏi nằm trong Table của Word
-                for table in doc.tables:
-                    for row in table.rows:
-                        extracted_text += " | ".join(cell.text.strip() for cell in row.cells) + "\n"
-            else:
-                raise ValueError("Chỉ hỗ trợ quét nội dung từ file PDF và DOCX.")
-        except Exception:
-            raise HTTPException(status_code=400, detail="Không thể trích xuất chữ từ file này. Vui lòng đảm bảo file không bị lỗi định dạng.")
-
-        if not extracted_text.strip():
-            raise HTTPException(status_code=400, detail="File không có nội dung văn bản (có thể là file ảnh scan).")
-
-        base_rules = """
-        QUY TẮC BẮT BUỘC:
-        1. CHỈ trích xuất nguyên văn các câu hỏi, đoạn văn (nếu có) và phần đáp án (Answer Key) ĐÃ CÓ SẴN trong tài liệu.
-        2. TUYỆT ĐỐI KHÔNG tự bịa thêm câu hỏi mới hay thay đổi nội dung câu hỏi gốc. Lấy đầy đủ 100% số câu hỏi có trong file.
-        3. Với câu trắc nghiệm, trường "correct_answer" PHẢI khớp chính xác từng ký tự với 1 phần tử trong mảng "options" (ví dụ: nếu options là ["A. go", "B. goes", "C. went", "D. gone"] và đáp án trong file là B, thì "correct_answer" phải là "B. goes").
-        4. Nếu tài liệu đã có lời giải thích thì giữ nguyên vào "explanation"; nếu chưa có thì viết giải thích ngắn gọn bằng tiếng Việt.
-        5. Chỉ trả về JSON Array hợp lệ.
-        """
-
-        if exercise_type == "reading":
-            prompt = f"""
-            {base_rules}
-            Trích xuất đoạn văn đọc hiểu và toàn bộ câu hỏi kèm đáp án từ tài liệu sau:
-            [
-                {{"type": "passage", "content": "Nguyên văn đoạn văn đọc hiểu"}},
-                {{"type": "question", "question": "Nguyên văn câu hỏi", "options": ["Lựa chọn 1", "Lựa chọn 2", "Lựa chọn 3", "Lựa chọn 4"], "correct_answer": "Chuỗi khớp y hệt 1 lựa chọn", "explanation": "Giải thích tiếng Việt"}}
-            ]
-            Nội dung tài liệu:
-            {extracted_text[:30000]}
-            """
-        elif exercise_type == "writing":
-            prompt = f"""
-            {base_rules}
-            Trích xuất toàn bộ câu hỏi tự luận / viết lại câu kèm đáp án từ tài liệu sau:
-            [
-                {{"type": "writing", "question": "Nguyên văn câu hỏi hoặc câu gốc", "correct_answer": "Đáp án đúng lấy từ file", "explanation": "Giải thích cấu trúc tiếng Việt"}}
-            ]
-            Nội dung tài liệu:
-            {extracted_text[:30000]}
-            """
+    if lesson_type in ("exercise", "placement", "skill_practice", "assessment", "thptqg"):
+        if file.content_type and file.content_type.startswith("audio/"):
+            direct_audio_url = f"https://drive.google.com/uc?export=download&id={upload_res['drive_file_id']}"
+            default_listening = [{
+                "type": "listening",
+                "audio_url": direct_audio_url,
+                "transcript": "",
+                "max_plays": 2
+            }]
+            quiz_data_json = json.dumps(default_listening, ensure_ascii=False)
+            actual_question_count = 0
         else:
-            prompt = f"""
-            {base_rules}
-            Trích xuất toàn bộ câu hỏi trắc nghiệm (4 đáp án hoặc True/False) kèm đáp án từ tài liệu sau:
-            [
-                {{"type": "question", "question": "Nguyên văn câu hỏi", "options": ["Lựa chọn 1", "Lựa chọn 2", "Lựa chọn 3", "Lựa chọn 4"], "correct_answer": "Chuỗi khớp y hệt 1 lựa chọn", "explanation": "Giải thích tiếng Việt"}}
-            ]
-            Nội dung tài liệu:
-            {extracted_text[:30000]}
+            extracted_text = ""
+            try:
+                if file.filename.lower().endswith('.pdf'):
+                    pdf_reader = PyPDF2.PdfReader(io.BytesIO(file_bytes))
+                    for page in pdf_reader.pages:
+                        extracted_text += (page.extract_text() or "") + "\n"
+                elif file.filename.lower().endswith('.docx'):
+                    doc = docx.Document(io.BytesIO(file_bytes))
+                    for para in doc.paragraphs:
+                        extracted_text += para.text + "\n"
+                    for table in doc.tables:
+                        for row in table.rows:
+                            extracted_text += " | ".join(cell.text.strip() for cell in row.cells) + "\n"
+                else:
+                    raise ValueError("Chỉ hỗ trợ quét nội dung từ file PDF, DOCX hoặc Audio.")
+            except Exception:
+                raise HTTPException(status_code=400, detail="Không thể trích xuất dữ liệu từ file này.")
+
+            if not extracted_text.strip():
+                raise HTTPException(status_code=400, detail="File không có nội dung văn bản.")
+
+            base_rules = """
+            QUY TẮC BẮT BUỘC:
+            1. CHỈ trích xuất nguyên văn các câu hỏi, đoạn văn, bài nghe (nếu có) và phần đáp án ĐÃ CÓ SẴN trong tài liệu.
+            2. TUYỆT ĐỐI KHÔNG tự bịa thêm câu hỏi mới. Lấy đầy đủ 100% số câu hỏi có trong file.
+            3. Với câu trắc nghiệm, "correct_answer" PHẢI khớp chính xác từng ký tự với 1 phần tử trong mảng "options".
+            4. Chỉ trả về JSON Array hợp lệ.
             """
-        
-        payload_body = {
-            "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-            "generationConfig": {"response_mime_type": "application/json"},
-        }
 
-        try:
-            quiz_data_json = await call_gemini_api(payload_body, timeout=60.0)
-            parsed_items = json.loads(quiz_data_json)
-            actual_question_count = sum(1 for item in parsed_items if item.get("type") != "passage")
-        except HTTPException as http_e:
-            raise http_e
-        except Exception as e:
-            print("❌ Lỗi trích xuất đề từ file:", str(e))
-            raise HTTPException(status_code=500, detail="Lỗi khi trích xuất câu hỏi từ file.")
+            if exercise_type == "listening":
+                prompt = f"""
+                {base_rules}
+                Trích xuất kịch bản bài nghe (Transcript nếu có) và toàn bộ câu hỏi kèm đáp án:
+                [
+                    {{"type": "listening", "audio_url": "", "transcript": "Nguyên văn bài nghe/hội thoại (nếu có trong file)", "max_plays": 2}},
+                    {{"type": "question", "question": "Nguyên văn câu hỏi", "options": ["A. ...", "B. ...", "C. ...", "D. ..."], "correct_answer": "Chuỗi khớp 1 lựa chọn", "explanation": "Giải thích tiếng Việt"}}
+                ]
+                Nội dung tài liệu:
+                {extracted_text[:30000]}
+                """
+            elif exercise_type == "speaking":
+                prompt = f"""
+                {base_rules}
+                Trích xuất các đề bài luyện nói (đọc thành tiếng hoặc trả lời câu hỏi) kèm bài mẫu:
+                [
+                    {{"type": "speaking", "mode": "qa", "prompt": "Nguyên văn yêu cầu/câu hỏi nói", "sample_answer": "Câu trả lời mẫu tiếng Anh", "explanation": "Gợi ý từ vựng & cấu trúc"}}
+                ]
+                Nội dung tài liệu:
+                {extracted_text[:30000]}
+                """
+            elif exercise_type == "reading":
+                prompt = f"""
+                {base_rules}
+                Trích xuất đoạn văn đọc hiểu và toàn bộ câu hỏi kèm đáp án:
+                [
+                    {{"type": "passage", "content": "Nguyên văn đoạn văn đọc hiểu"}},
+                    {{"type": "question", "question": "Nguyên văn câu hỏi", "options": ["A. ...", "B. ...", "C. ...", "D. ..."], "correct_answer": "Chuỗi khớp 1 lựa chọn", "explanation": "Giải thích tiếng Việt"}}
+                ]
+                Nội dung tài liệu:
+                {extracted_text[:30000]}
+                """
+            elif exercise_type == "writing":
+                prompt = f"""
+                {base_rules}
+                Trích xuất toàn bộ câu hỏi tự luận / viết lại câu kèm đáp án:
+                [
+                    {{"type": "writing", "question": "Nguyên văn câu hỏi hoặc câu gốc", "correct_answer": "Đáp án đúng lấy từ file", "explanation": "Giải thích cấu trúc tiếng Việt"}}
+                ]
+                Nội dung tài liệu:
+                {extracted_text[:30000]}
+                """
+            else:
+                prompt = f"""
+                {base_rules}
+                Trích xuất toàn bộ câu hỏi trắc nghiệm (4 đáp án hoặc True/False) kèm đáp án:
+                [
+                    {{"type": "question", "question": "Nguyên văn câu hỏi", "options": ["A. ...", "B. ...", "C. ...", "D. ..."], "correct_answer": "Chuỗi khớp 1 lựa chọn", "explanation": "Giải thích tiếng Việt"}}
+                ]
+                Nội dung tài liệu:
+                {extracted_text[:30000]}
+                """
 
+            payload_body = {
+                "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+                "generationConfig": {"response_mime_type": "application/json"},
+            }
+
+            try:
+                quiz_data_json = await call_gemini_api(payload_body, timeout=60.0)
+                parsed_items = json.loads(quiz_data_json)
+                actual_question_count = sum(1 for item in parsed_items if item.get("type") not in ("passage", "listening"))
+            except HTTPException as http_e:
+                raise http_e
+            except Exception as e:
+                print("❌ Lỗi trích xuất đề từ file:", str(e))
+                raise HTTPException(status_code=500, detail="Lỗi khi trích xuất câu hỏi từ file.")
     
     db_lesson = Lesson(
         title=title,
