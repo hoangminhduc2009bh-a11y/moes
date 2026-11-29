@@ -36,7 +36,6 @@ const SKILL_SUBS = [
 ];
 
 const THPTQG_SUBS = [
-    { id: "theory", label: "Chuyên đề Tổng ôn", icon: "📚" },
     { id: "mock-test", label: "Đề luyện thi THPTQG", icon: "🎓" }
 ];
 
@@ -891,9 +890,9 @@ function renderCategoryViewport(section, gradeId, subId) {
     viewport.classList.remove("bare-canvas");
 
     const sectionTitles = {
-        placement: "🎯 KIỂM TRA TRÌNH ĐỘ (ĐẦU VÀO)",
+        placement: "🎯 KIỂM TRA TRÌNH ĐỘ",
         theory: "📚 CHUYÊN ĐỀ TỪ VỰNG & NGỮ PHÁP",
-        skills: "🧩 BÀI TẬP LUYỆN TẬP 4 KỸ NĂNG",
+        skills: "🧩 LUYỆN TẬP 4 KỸ NĂNG",
         assessment: "🏆 ĐÁNH GIÁ KẾT QUẢ HỌC TẬP",
         thptqg: "🎓 ÔN LUYỆN THPT QUỐC GIA"
     };
@@ -991,7 +990,6 @@ function onUploadTypeChange() {
         subGroup.style.display = "block";
         subSelect.innerHTML = `
             <option value="mock-test">🎓 Đề luyện thi THPTQG</option>
-            <option value="theory">📚 Chuyên đề Tổng ôn THPTQG</option>
         `;
     } else {
         subGroup.style.display = "none";
@@ -1023,7 +1021,7 @@ function showUploadForm(event) {
             <select id="upload-lesson-type" class="form-control" onchange="onUploadTypeChange()">
                 <option value="theory">📚 Chuyên đề Từ vựng & Ngữ pháp</option>
                 <option value="placement">🎯 Kiểm tra trình độ (Đánh giá đầu vào)</option>
-                <option value="skill_practice">🧩 Bài tập luyện tập (4 kỹ năng)</option>
+                <option value="skill_practice">🧩luyện tập 4 kỹ năng</option>
                 <option value="assessment">🏆 Đánh giá kết quả học tập</option>
                 <option value="thptqg">🎓 Ôn luyện THPT Quốc gia</option>
             </select>
