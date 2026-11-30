@@ -1826,13 +1826,19 @@ aside.sidebar-active {
 
 @media (min-width: 1024px) {
     #sidebar-toggle {
-        display: none !important;
+        display: flex !important;
     }
 
     aside {
         position: static !important;
         left: 0 !important;
         height: 100% !important;
+        margin-left: 0;
+        transition: margin-left 0.28s cubic-bezier(0.4, 0, 0.2, 1), background-color 0.25s ease;
+    }
+
+    body.sidebar-collapsed aside {
+        margin-left: calc(-1 * var(--sidebar-width));
     }
 
     #sidebar-overlay {
@@ -2551,4 +2557,61 @@ aside.sidebar-active {
 .quiz-editor-badge.speaking {
     background: var(--success-soft);
     color: var(--success);
+}
+
+
+/* Ghim thanh Audio Listening khi cuộn xuống làm Part 2 */
+.listening-box.is-sticky-audio {
+    position: sticky;
+    top: 88px;
+    z-index: 19;
+    box-shadow: var(--shadow);
+    padding: 0.85rem 1.15rem;
+}
+
+.listening-box.is-sticky-audio .listening-transcript-box {
+    max-height: 130px;
+    overflow-y: auto;
+}
+
+
+
+    /* !========================================================= */
+    /* !19. PHÍM THU GỌN / MỞ RỘNG SIDEBAR TRÊN DESKTOP */
+    /* !========================================================= */
+
+.sidebar-edge-toggle {
+    position: relative;
+    align-self: center;
+    width: 18px;
+    height: 54px;
+    margin-left: -1px;
+    padding: 0;
+    background: var(--bg-surface);
+    color: var(--text-muted);
+    border: 1px solid var(--border-color);
+    border-left: none;
+    border-radius: 0 10px 10px 0;
+    font-size: 0.68rem;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 30;
+    flex-shrink: 0;
+    box-shadow: 2px 0 8px rgba(0, 0, 0, 0.06);
+    transition: all 0.2s ease;
+}
+
+.sidebar-edge-toggle:hover {
+    width: 24px;
+    background: var(--primary-soft);
+    color: var(--primary);
+    border-color: var(--primary-border);
+}
+
+@media (max-width: 1023px) {
+    .sidebar-edge-toggle {
+        display: none !important;
+    }
 }

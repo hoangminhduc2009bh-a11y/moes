@@ -24,12 +24,14 @@ from googleapiclient.errors import HttpError
 from googleapiclient.http import MediaIoBaseUpload
 import httpx
 import jwt
-filter_warnings = True
+from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
 from pydantic import BaseModel
 import requests
 from sqlalchemy.orm import Session
 import sys 
 import asyncio
+
+filter_warnings = True
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -128,10 +130,14 @@ def _get_drive_service():
     creds = _get_drive_credentials()
     return build("drive", "v3", credentials=creds, cache_discovery=False)
 
+
+ALLOWED_EXTENSIONS = {".pdf", ".doc", ".docx", ".ppt", ".pptx", ".mp3", ".wav", ".m4a", ".ogg", ".webm"}
+
 def validate_upload(filename: str, mime_type: str, file_size: int) -> None:
-    if mime_type not in ALLOWED_MIME_TYPES:
+    ext = os.path.splitext(filename or "")[1].lower()
+    if mime_type not in ALLOWED_MIME_TYPES and ext not in ALLOWED_EXTENSIONS:
         raise DriveServiceError(
-            f"Định dạng file '{mime_type}' không được hỗ trợ. Chỉ chấp nhận PDF, DOC/DOCX, PPT/PPTX."
+            f"Định dạng file '{filename}' ({mime_type}) không được hỗ trợ."
         )
     if file_size <= 0:
         raise DriveServiceError("File rỗng, vui lòng chọn lại file tài liệu.")
@@ -1065,19 +1071,6 @@ async def evaluate_speaking_audio(
         raise HTTPException(status_code=500, detail="Không thể phân tích giọng nói lúc này. Vui lòng thử lại.")
 
 
-@app.post("/api/admin/upload-audio")
-async def admin_upload_listening_audio(
-    file: UploadFile = File(...),
-    _admin_id: int = Depends(get_admin_user)
-):
-    if not file or not file.filename:
-        raise HTTPException(status_code=400, detail="Chưa chọn file âm thanh.")
-    file_bytes = await file.read()
-    validate_upload(file.filename, file.content_type, len(file_bytes))
-    res = upload_file_to_drive(file_bytes, file.filename, file.content_type)
-    direct_url = f"https://drive.google.com/uc?export=download&id={res['drive_file_id']}"
-    return {"audio_url": direct_url, "file_name": res["file_name"]}
-
 
 #! ==========================================
 #! CẤU HÌNH TRANG CHỦ (ADMIN CHỈNH SỬA)
@@ -1092,6 +1085,88 @@ DEFAULT_HOME_INTRO = {
         "Mọi tiến độ học tập và chuỗi ngày kiên trì (Streak) đều được lưu lại để đồng hành cùng bạn mỗi ngày."
     )
 }
+
+
+AUDIO_STREAM_CACHE: dict[str, tuple[bytes, str]] = {}
+
+@app.get("/api/audio/{drive_file_id}")
+def stream_drive_audio(drive_file_id: str, request: Request):
+    try:
+        if drive_file_id in AUDIO_STREAM_CACHE:
+            audio_bytes, mime_type = AUDIO_STREAM_CACHE[drive_file_id]
+        else:
+            service = _get_drive_service()
+            meta = service.files().get(fileId=drive_file_id, fields="mimeType, name").execute()
+            name = (meta.get("name") or "").lower()
+            mime_type = meta.get("mimeType") or "audio/mpeg"
+            if name.endswith(".mp3"):
+                mime_type = "audio/mpeg"
+            elif name.endswith(".wav"):
+                mime_type = "audio/wav"
+            elif name.endswith(".m4a"):
+                mime_type = "audio/mp4"
+            elif name.endswith(".ogg"):
+                mime_type = "audio/ogg"
+
+            audio_bytes = service.files().get_media(fileId=drive_file_id).execute()
+            if len(AUDIO_STREAM_CACHE) > 20:
+                AUDIO_STREAM_CACHE.clear()
+            AUDIO_STREAM_CACHE[drive_file_id] = (audio_bytes, mime_type)
+
+        total_size = len(audio_bytes)
+        range_header = request.headers.get("range")
+
+        if range_header:
+            # Xử lý yêu cầu tua (bytes=start-end) của trình duyệt
+            range_val = range_header.replace("bytes=", "").strip()
+            parts = range_val.split("-")
+            start = int(parts[0]) if parts[0] else 0
+            end = int(parts[1]) if len(parts) > 1 and parts[1] else total_size - 1
+            end = min(end, total_size - 1)
+            chunk = audio_bytes[start:end + 1]
+
+            return Response(
+                content=chunk,
+                status_code=206,
+                media_type=mime_type,
+                headers={
+                    "Content-Range": f"bytes {start}-{end}/{total_size}",
+                    "Accept-Ranges": "bytes",
+                    "Content-Length": str(len(chunk)),
+                    "Cache-Control": "public, max-age=86400",
+                },
+            )
+
+        return Response(
+            content=audio_bytes,
+            status_code=200,
+            media_type=mime_type,
+            headers={
+                "Accept-Ranges": "bytes",
+                "Content-Length": str(total_size),
+                "Cache-Control": "public, max-age=86400",
+            },
+        )
+    except Exception as e:
+        print(f"❌ Lỗi stream audio Drive ({drive_file_id}): {e}")
+        raise HTTPException(status_code=404, detail="Không thể tải luồng âm thanh từ Drive.")
+
+
+@app.post("/api/admin/upload-audio")
+async def admin_upload_listening_audio(
+    file: UploadFile = File(...),
+    _admin_id: int = Depends(get_admin_user)
+):
+    if not file or not file.filename:
+        raise HTTPException(status_code=400, detail="Chưa chọn file âm thanh.")
+    file_bytes = await file.read()
+    validate_upload(file.filename, file.content_type, len(file_bytes))
+    res = upload_file_to_drive(file_bytes, file.filename, file.content_type)
+    direct_url = f"/api/audio/{res['drive_file_id']}"
+    return {"audio_url": direct_url, "file_name": res["file_name"]}
+
+
+
 
 @app.get("/api/settings/home")
 def get_home_intro(db: Session = Depends(get_db)):
@@ -1264,25 +1339,48 @@ async def create_lesson(
     question_count: Optional[int] = Form(None),
     exercise_type: Optional[str] = Form("mixed"),
     file: Optional[UploadFile] = File(None),
+    audio_file: Optional[UploadFile] = File(None),
     admin_id: int = Depends(get_admin_user),
     db: Session = Depends(get_db)
 ):
-    if not file or not file.filename:
-        raise HTTPException(status_code=400, detail="Vui lòng upload file tài liệu hoặc bài tập.")
+    has_main_file = bool(file and file.filename)
+    has_audio_file = bool(audio_file and audio_file.filename)
 
-    file_bytes = await file.read()
-    validate_upload(file.filename, file.content_type, len(file_bytes))
-    upload_res = upload_file_to_drive(file_bytes, file.filename, file.content_type)
+    if not has_main_file and not has_audio_file:
+        raise HTTPException(status_code=400, detail="Vui lòng chọn ít nhất 1 file tài liệu hoặc file âm thanh.")
+
+    try:
+        upload_res = None
+        if has_main_file:
+            file_bytes = await file.read()
+            validate_upload(file.filename, file.content_type, len(file_bytes))
+            upload_res = upload_file_to_drive(file_bytes, file.filename, file.content_type or "application/octet-stream")
+
+        uploaded_audio_url = ""
+        if has_audio_file:
+            audio_bytes = await audio_file.read()
+            validate_upload(audio_file.filename, audio_file.content_type, len(audio_bytes))
+            audio_res = upload_file_to_drive(audio_bytes, audio_file.filename, audio_file.content_type or "audio/mpeg")
+            uploaded_audio_url = f"/api/audio/{audio_res['drive_file_id']}"
+            if not upload_res:
+                upload_res = audio_res
+    except DriveServiceError as d_err:
+        raise HTTPException(status_code=400, detail=str(d_err))
     
     quiz_data_json = None
     actual_question_count = question_count
-    
+
     if lesson_type in ("exercise", "placement", "skill_practice", "assessment", "thptqg"):
-        if file.content_type and file.content_type.startswith("audio/"):
-            direct_audio_url = f"https://drive.google.com/uc?export=download&id={upload_res['drive_file_id']}"
+        main_ext = os.path.splitext(file.filename or "")[1].lower() if has_main_file else ""
+        is_main_audio = has_main_file and (
+            (file.content_type and file.content_type.startswith("audio/"))
+            or main_ext in (".mp3", ".wav", ".m4a", ".ogg")
+        )
+        if is_main_audio or (not has_main_file and has_audio_file):
+            direct_url = uploaded_audio_url or f"/api/audio/{upload_res['drive_file_id']}"
             default_listening = [{
                 "type": "listening",
-                "audio_url": direct_audio_url,
+                "audio_url": direct_url,
                 "transcript": "",
                 "max_plays": 2
             }]
@@ -1291,40 +1389,86 @@ async def create_lesson(
         else:
             extracted_text = ""
             try:
-                if file.filename.lower().endswith('.pdf'):
+                if main_ext == ".pdf":
                     pdf_reader = PyPDF2.PdfReader(io.BytesIO(file_bytes))
                     for page in pdf_reader.pages:
                         extracted_text += (page.extract_text() or "") + "\n"
-                elif file.filename.lower().endswith('.docx'):
+                elif main_ext == ".docx":
                     doc = docx.Document(io.BytesIO(file_bytes))
                     for para in doc.paragraphs:
-                        extracted_text += para.text + "\n"
+                        line_parts = []
+                        for run in para.runs:
+                            txt = run.text or ""
+                            if not txt:
+                                continue
+
+                            is_marked = False
+                            try:
+                                if run.font.highlight_color is not None:
+                                    is_marked = True
+                            except ValueError:
+                                pass
+
+                            rPr = run._r.rPr
+                            if rPr is not None and not is_marked:
+                                xml_str = rPr.xml
+                                if ('w:highlight' in xml_str and 'w:val="none"' not in xml_str) or (
+                                    'w:shd' in xml_str and 'w:fill="auto"' not in xml_str and 'w:fill="FFFFFF"' not in xml_str
+                                ):
+                                    is_marked = True
+
+                            try:
+                                if not is_marked and run.font.color and run.font.color.rgb:
+                                    if str(run.font.color.rgb).upper() not in ("000000", "NONE"):
+                                        is_marked = True
+                            except Exception:
+                                pass
+
+                            # Bọc trực tiếp phương án được tô sáng để không bị nhầm với các đáp án cùng dòng
+                            if is_marked and txt.strip():
+                                line_parts.append(f" [[HIGHLIGHTED_ANSWER: {txt.strip()}]] ")
+                            else:
+                                line_parts.append(txt)
+
+                        full_line = "".join(line_parts).strip()
+                        if full_line:
+                            extracted_text += full_line + "\n"
+
                     for table in doc.tables:
                         for row in table.rows:
                             extracted_text += " | ".join(cell.text.strip() for cell in row.cells) + "\n"
                 else:
-                    raise ValueError("Chỉ hỗ trợ quét nội dung từ file PDF, DOCX hoặc Audio.")
-            except Exception:
-                raise HTTPException(status_code=400, detail="Không thể trích xuất dữ liệu từ file này.")
+                    raise HTTPException(status_code=400, detail="Định dạng đề bài chỉ hỗ trợ .pdf hoặc .docx (nếu là file .doc cũ hãy lưu lại thành .docx).")
+            except HTTPException:
+                raise
+            except Exception as parse_err:
+                print("❌ Lỗi đọc nội dung file:", repr(parse_err))
+                raise HTTPException(status_code=400, detail=f"Không thể đọc file '{file.filename}': {str(parse_err)}")
 
             if not extracted_text.strip():
                 raise HTTPException(status_code=400, detail="File không có nội dung văn bản.")
 
             base_rules = """
             QUY TẮC BẮT BUỘC:
-            1. CHỈ trích xuất nguyên văn các câu hỏi, đoạn văn, bài nghe (nếu có) và phần đáp án ĐÃ CÓ SẴN trong tài liệu.
-            2. TUYỆT ĐỐI KHÔNG tự bịa thêm câu hỏi mới. Lấy đầy đủ 100% số câu hỏi có trong file.
-            3. Với câu trắc nghiệm, "correct_answer" PHẢI khớp chính xác từng ký tự với 1 phần tử trong mảng "options".
-            4. Chỉ trả về JSON Array hợp lệ.
+            1. Trích xuất nguyên văn toàn bộ hướng dẫn từng phần (Part 1, Part 2...), câu hỏi, các lựa chọn (A/B/C/D hoặc True/False) và kịch bản bài nghe (nếu có). Không tự bịa thêm câu hỏi mới.
+            2. Về đáp án ("correct_answer"):
+               - Nếu một lựa chọn có gắn thẻ `[[HIGHLIGHTED_ANSWER: ...]]`, đó CHẮC CHẮN là đáp án đúng của câu hỏi đó (tuyệt đối ưu tiên theo thẻ đánh dấu này, bỏ qua thẻ `[[HIGHLIGHTED_ANSWER: ...]]` khi xuất chuỗi ra JSON).
+               - Chỉ khi cả câu không có thẻ `[[HIGHLIGHTED_ANSWER: ...]]` và không có bảng Answer Key cuối file thì bạn mới tự giải.
+            3. Với câu trắc nghiệm (kể cả 2 lựa chọn True/False hay 3-4 lựa chọn A/B/C/D), "correct_answer" PHẢI khớp chính xác từng ký tự với 1 phần tử trong mảng "options" (ví dụ: "A. True" hoặc "B. False").
+            4. Luôn viết giải thích kiến thức tiếng Việt ngắn gọn, rõ ràng (từ vựng/ngữ cảnh/cấu trúc) lý giải vì sao đáp án đó đúng vào trường "explanation", KHÔNG viết "Đáp án đã được đánh dấu trong tài liệu".
+            5. Chỉ trả về JSON Array hợp lệ.
             """
 
             if exercise_type == "listening":
                 prompt = f"""
                 {base_rules}
-                Trích xuất kịch bản bài nghe (Transcript nếu có) và toàn bộ câu hỏi kèm đáp án:
+                Đây là đề bài nghe (Listening) có thể gồm nhiều phần (Part 1, Part 2...) với các dạng câu khác nhau (True/False, trắc nghiệm A/B/C/D, hoặc điền từ/trả lời ngắn).
+                Hãy trích xuất theo đúng thứ tự trong tài liệu:
                 [
-                    {{"type": "listening", "audio_url": "", "transcript": "Nguyên văn bài nghe/hội thoại (nếu có trong file)", "max_plays": 2}},
-                    {{"type": "question", "question": "Nguyên văn câu hỏi", "options": ["A. ...", "B. ...", "C. ...", "D. ..."], "correct_answer": "Chuỗi khớp 1 lựa chọn", "explanation": "Giải thích tiếng Việt"}}
+                    {{"type": "listening", "audio_url": "", "transcript": "Nguyên văn bài nghe/hội thoại (nếu có trong file, không có thì để chuỗi rỗng)", "max_plays": 2}},
+                    {{"type": "passage", "content": "Tiêu đề & hướng dẫn của từng phần (VD: Part one: You will hear...)"}},
+                    {{"type": "question", "question": "Nguyên văn câu hỏi trắc nghiệm hoặc True/False", "options": ["A. True", "B. False"], "correct_answer": "A. True", "explanation": "Giải thích tiếng Việt"}},
+                    {{"type": "writing", "question": "Nguyên văn câu hỏi điền từ / trả lời ngắn (nếu câu đó không có các lựa chọn A/B/C)", "correct_answer": "Từ/cụm từ đáp án đúng", "explanation": "Giải thích tiếng Việt"}}
                 ]
                 Nội dung tài liệu:
                 {extracted_text[:30000]}
@@ -1377,21 +1521,38 @@ async def create_lesson(
             }
 
             try:
-                quiz_data_json = await call_gemini_api(payload_body, timeout=60.0)
-                parsed_items = json.loads(quiz_data_json)
+                raw_json = await call_gemini_api(payload_body, timeout=60.0)
+                parsed_items = json.loads(raw_json)
+
+                # Tự động gắn link file MP3/WAV vừa upload vào khối listening
+                if uploaded_audio_url:
+                    has_listening_block = False
+                    for item in parsed_items:
+                        if item.get("type") == "listening":
+                            item["audio_url"] = uploaded_audio_url
+                            has_listening_block = True
+                    if not has_listening_block:
+                        parsed_items.insert(0, {
+                            "type": "listening",
+                            "audio_url": uploaded_audio_url,
+                            "transcript": "",
+                            "max_plays": 2
+                        })
+
+                quiz_data_json = json.dumps(parsed_items, ensure_ascii=False)
                 actual_question_count = sum(1 for item in parsed_items if item.get("type") not in ("passage", "listening"))
             except HTTPException as http_e:
                 raise http_e
             except Exception as e:
                 print("❌ Lỗi trích xuất đề từ file:", str(e))
                 raise HTTPException(status_code=500, detail="Lỗi khi trích xuất câu hỏi từ file.")
-    
+
     db_lesson = Lesson(
         title=title,
         level=level,
         summary=summary,
         keywords=keywords,
-        content="", 
+        content="",
         type=lesson_type,
         time_limit=time_limit,
         question_count=actual_question_count,
@@ -1401,26 +1562,28 @@ async def create_lesson(
     db.commit()
     db.refresh(db_lesson)
 
-    db_doc = LessonDocument(
-        lesson_id=db_lesson.id,
-        file_name=upload_res["file_name"],
-        mime_type=upload_res["mime_type"],
-        drive_file_id=upload_res["drive_file_id"],
-        web_view_link=upload_res["web_view_link"],
-        web_content_link=upload_res["web_content_link"]
-    )
-    db.add(db_doc)
-    db.commit()
+    if upload_res:
+        db_doc = LessonDocument(
+            lesson_id=db_lesson.id,
+            file_name=upload_res["file_name"],
+            mime_type=upload_res["mime_type"],
+            drive_file_id=upload_res["drive_file_id"],
+            web_view_link=upload_res["web_view_link"],
+            web_content_link=upload_res["web_content_link"]
+        )
+        db.add(db_doc)
+        db.commit()
 
     return {"status": "Thành công", "message": "Bài học/Bài tập đã được tạo!", "lesson_id": db_lesson.id}
+
 
 @app.put("/api/lessons/{lesson_id}")
 async def update_lesson(
     lesson_id: int,
     title: str = Form(...),
     level: str = Form(...),
-    summary: str = Form(...),
-    keywords: str = Form(...),
+    summary: str = Form(""),
+    keywords: str = Form(""),
     content: Optional[str] = Form(None),
     quiz_data: Optional[str] = Form(None),
     file: Optional[UploadFile] = File(None),

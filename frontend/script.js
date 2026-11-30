@@ -447,7 +447,11 @@ async function saveHomeIntroChanges() {
 
 document.addEventListener("DOMContentLoaded", function () {
     syncThemeButtonIcon();
-
+    
+    if (window.innerWidth >= 1024 && localStorage.getItem('moes_sidebar_collapsed') === 'true') {
+        document.body.classList.add('sidebar-collapsed');
+    }
+    syncSidebarEdgeIcon();
     try {
         const tokenFromCookie = getCookie('access_token');
         let userFromCookie = getCookie('user_info');
@@ -498,8 +502,26 @@ document.addEventListener("DOMContentLoaded", function () {
     }, 100);
 });
 
+function syncSidebarEdgeIcon() {
+    const edgeBtn = document.getElementById('sidebar-edge-btn');
+    if (!edgeBtn) return;
+    const isCollapsed = document.body.classList.contains('sidebar-collapsed');
+    edgeBtn.innerText = isCollapsed ? '▶' : '◀';
+    edgeBtn.title = isCollapsed ? 'Mở thanh công cụ' : 'Thu gọn thanh công cụ';
+}
+
 function toggleSidebar(event) {
     if (event) event.stopPropagation();
+
+    // Trên máy tính (>= 1024px): thu gọn / mở rộng mượt mà và đẩy rộng nội dung chính
+    if (window.innerWidth >= 1024) {
+        const isCollapsed = document.body.classList.toggle('sidebar-collapsed');
+        localStorage.setItem('moes_sidebar_collapsed', String(isCollapsed));
+        syncSidebarEdgeIcon();
+        return;
+    }
+
+    // Trên điện thoại / tablet (< 1024px): mở dạng ngăn kéo phủ màn hình
     const sidebar = document.querySelector('aside');
     const overlay = document.getElementById('sidebar-overlay');
     if (sidebar) {
@@ -509,6 +531,9 @@ function toggleSidebar(event) {
 }
 
 function closeSidebarExplicitly() {
+    // Chỉ tự động đóng menu khi đang dùng trên điện thoại / màn hình nhỏ
+    if (window.innerWidth >= 1024) return;
+
     const sidebar = document.querySelector('aside');
     const overlay = document.getElementById('sidebar-overlay');
     if (sidebar) sidebar.classList.remove('sidebar-active');
@@ -960,6 +985,14 @@ function renderCategoryViewport(section, gradeId, subId) {
 //! ==========================================
 
 
+function toggleListeningAudioUploadField() {
+    const exType = document.getElementById("upload-exercise-type")?.value || "mixed";
+    const audioBlock = document.getElementById("listening-audio-upload-group");
+    if (audioBlock) {
+        audioBlock.style.display = (exType === "listening") ? "block" : "none";
+    }
+}
+
 function onUploadTypeChange() {
     const val = document.getElementById("upload-lesson-type")?.value || "theory";
     const gradeGroup = document.getElementById("upload-grade-group");
@@ -990,11 +1023,20 @@ function onUploadTypeChange() {
         subGroup.style.display = "block";
         subSelect.innerHTML = `
             <option value="mock-test">🎓 Đề luyện thi THPTQG</option>
+            <option value="theory">📚 Chuyên đề Tổng ôn THPTQG</option>
         `;
     } else {
         subGroup.style.display = "none";
         subSelect.innerHTML = `<option value="">Mặc định</option>`;
     }
+
+    const exSel = document.getElementById("upload-exercise-type");
+    if (exSel) {
+        exSel.value = ["reading", "speaking", "listening", "writing"].includes(subSelect.value)
+            ? subSelect.value
+            : "mixed";
+    }
+    toggleListeningAudioUploadField();
 }
 
 function showUploadForm(event) {
@@ -1021,7 +1063,7 @@ function showUploadForm(event) {
             <select id="upload-lesson-type" class="form-control" onchange="onUploadTypeChange()">
                 <option value="theory">📚 Chuyên đề Từ vựng & Ngữ pháp</option>
                 <option value="placement">🎯 Kiểm tra trình độ (Đánh giá đầu vào)</option>
-                <option value="skill_practice">🧩luyện tập 4 kỹ năng</option>
+                <option value="skill_practice">🧩 Bài tập luyện tập (4 kỹ năng)</option>
                 <option value="assessment">🏆 Đánh giá kết quả học tập</option>
                 <option value="thptqg">🎓 Ôn luyện THPT Quốc gia</option>
             </select>
@@ -1039,7 +1081,7 @@ function showUploadForm(event) {
 
             <div id="upload-sub-group">
                 <label class="custom-quiz-label" for="upload-sub-category">3. Phân mục / Kỹ năng *</label>
-                <select id="upload-sub-category" class="form-control" onchange="const exSel=document.getElementById('upload-exercise-type'); if(exSel && ['reading','speaking','listening','writing'].includes(this.value)) exSel.value=this.value;"></select>
+                <select id="upload-sub-category" class="form-control" onchange="const exSel=document.getElementById('upload-exercise-type'); if(exSel){ exSel.value=['reading','speaking','listening','writing'].includes(this.value)?this.value:'mixed'; toggleListeningAudioUploadField(); }"></select>
             </div>
         </div>
 
@@ -1047,7 +1089,7 @@ function showUploadForm(event) {
             <div style="display:flex; gap:15px; flex-wrap: wrap;">
                 <div style="flex:2; min-width: 180px;">
                     <label class="custom-quiz-label">Cấu trúc đề trong file</label>
-                    <select id="upload-exercise-type" class="form-control">
+                    <select id="upload-exercise-type" class="form-control" onchange="toggleListeningAudioUploadField()">
                         <option value="mixed">Trắc nghiệm tổng hợp (4 đáp án / True-False)</option>
                         <option value="listening">🎧 Listening (Bài nghe + Câu hỏi)</option>
                         <option value="speaking">🎙️ Speaking (Đề luyện nói / Đọc đoạn văn)</option>
@@ -1060,13 +1102,19 @@ function showUploadForm(event) {
                     <input type="number" id="upload-time-limit" class="form-control" value="15" min="1">
                 </div>
             </div>
-            <div style="margin-top: 10px; font-size: 0.82rem; color: var(--primary);">
-                💡 Hỗ trợ tải lên file <b>PDF, DOCX</b> để trích xuất câu hỏi, hoặc tải trực tiếp file âm thanh <b>MP3, WAV</b> cho bài Listening.
+
+            <div id="listening-audio-upload-group" style="display:none; margin-top:14px; padding-top:12px; border-top:1px dashed var(--primary-border);">
+                <label class="custom-quiz-label" for="upload-listening-audio">🎧 File âm thanh bài nghe (MP3 / WAV / M4A)</label>
+                <input type="file" id="upload-listening-audio" class="form-control" accept=".mp3,.wav,.m4a,.ogg,audio/*">
+                <div id="audioSelectedPreview" style="margin-top:6px; color:var(--accent); font-size:0.84rem; font-weight:600;"></div>
+                <div style="margin-top:4px; font-size:0.78rem; color:var(--text-muted);">
+                    * Tải kèm file âm thanh tại đây để gắn tự động vào đề Listening (bỏ trống nếu dùng giọng đọc AI từ Transcript).
+                </div>
             </div>
         </div>
 
         <div class="form-group">
-            <label>Chọn file đính kèm (PDF / DOCX / PPTX / MP3 / WAV) *</label>
+            <label>Chọn file đề bài / tài liệu (PDF / DOCX / PPTX) *</label>
             <input type="file" id="upload-file" class="form-control" accept=".pdf,.doc,.docx,.ppt,.pptx,.mp3,.wav,.m4a,.ogg">
             <div id="fileSelectedPreview" style="margin-top:6px; color:var(--text-muted); font-size:0.85rem;"></div>
         </div>
@@ -1082,9 +1130,20 @@ function showUploadForm(event) {
             const f = e.target.files[0];
             const sizeMb = (f.size / (1024 * 1024)).toFixed(2);
             preview.style.display = "block";
-            preview.textContent = `📄 Đã chọn: ${f.name} (${sizeMb} MB)`;
+            preview.textContent = `📄 Đã chọn đề: ${f.name} (${sizeMb} MB)`;
         } else {
             preview.style.display = "none";
+            preview.textContent = "";
+        }
+    });
+
+    document.getElementById("upload-listening-audio")?.addEventListener("change", (e) => {
+        const preview = document.getElementById("audioSelectedPreview");
+        if (e.target.files && e.target.files[0]) {
+            const f = e.target.files[0];
+            const sizeMb = (f.size / (1024 * 1024)).toFixed(2);
+            preview.textContent = `🎵 Đã chọn Audio: ${f.name} (${sizeMb} MB)`;
+        } else {
             preview.textContent = "";
         }
     });
@@ -1420,17 +1479,20 @@ async function submitSaveLesson(isEdit = false) {
 
     const fileInput = document.getElementById("upload-file");
     const file = fileInput?.files[0];
+    const audioInput = document.getElementById("upload-listening-audio");
+    const audioFile = audioInput?.files[0];
 
     if (isEdit) {
         title = document.getElementById("upload-title")?.value.trim() || title;
         lessonType = document.getElementById("edit-lesson-type")?.value || "theory";
         subCat = document.getElementById("edit-lesson-keywords")?.value || "";
     } else {
-        if (!file) {
-            showUploadFormMessage("⚠️ Vui lòng chọn file đính kèm.", true);
+        if (!file && !audioFile) {
+            showUploadFormMessage("⚠️ Vui lòng chọn file đề bài hoặc file âm thanh.", true);
             return;
         }
-        title = file.name.split('.').slice(0, -1).join('.');
+        const baseFile = file || audioFile;
+        title = baseFile.name.split('.').slice(0, -1).join('.');
         lessonType = document.getElementById("upload-lesson-type")?.value || "theory";
         subCat = document.getElementById("upload-sub-category")?.value || "";
         timeLimit = document.getElementById("upload-time-limit")?.value || 15;
@@ -1461,6 +1523,7 @@ async function submitSaveLesson(isEdit = false) {
     }
 
     if (file) formData.append("file", file);
+    if (!isEdit && audioFile) formData.append("audio_file", audioFile);
 
     const btnId = isEdit ? "btnSubmitEdit" : "btnSubmitLesson";
     const btn = document.getElementById(btnId);
@@ -1478,7 +1541,7 @@ async function submitSaveLesson(isEdit = false) {
 
         if (response.ok) {
             if (isEdit) {
-                alert("Cập nhật dữ liệu thành công!");
+                alert("✅ Cập nhật dữ liệu thành công!");
                 await loadSidebarLessons(true);
                 switchLessonView(document.getElementById("edit-lesson-id")?.value);
             } else {
@@ -1487,8 +1550,11 @@ async function submitSaveLesson(isEdit = false) {
                 setTimeout(() => switchLessonView('all'), 1400);
             }
         } else {
-            const errData = await response.json();
-            const errMsg = `Lỗi: ${errData.detail || 'Thao tác thất bại'}`;
+            const errData = await response.json().catch(() => ({}));
+            const detailText = Array.isArray(errData.detail)
+                ? errData.detail.map(d => `${d.loc?.slice(-1)[0] || ''}: ${d.msg}`).join('; ')
+                : (errData.detail || 'Thao tác thất bại');
+            const errMsg = `Lỗi: ${detailText}`;
             isEdit ? alert(errMsg) : showUploadFormMessage(errMsg, true);
         }
     } catch (error) {
@@ -2836,6 +2902,18 @@ async function evaluateSpeakingQuestionAI(qNum) {
     }
 }
 
+function resolvePlayableAudioUrl(rawUrl) {
+    const url = String(rawUrl || "").trim();
+    if (!url) return "";
+    if (url.startsWith("/api/audio/")) return `${API_BASE}${url}`;
+
+    const matchId = url.match(/[?&]id=([a-zA-Z0-9_-]+)/) || url.match(/\/d\/([a-zA-Z0-9_-]+)/);
+    if (url.includes("drive.google.com") && matchId && matchId[1]) {
+        return `${API_BASE}/api/audio/${matchId[1]}`;
+    }
+    return url;
+}
+
 function renderSavedExercise(lesson, viewport, isAdmin = false) {
     speakingRecordings = {};
     let quizList = [];
@@ -2908,9 +2986,14 @@ function renderSavedExercise(lesson, viewport, isAdmin = false) {
     quizList.forEach((q, itemIdx) => {
         if (q.type === 'listening') {
             const maxPlays = q.max_plays || 2;
-            const hasAudioUrl = Boolean(q.audio_url && q.audio_url.trim());
+            const playableUrl = resolvePlayableAudioUrl(q.audio_url);
+            const hasAudioUrl = Boolean(playableUrl);
+            const listeningBlocksCount = quizList.filter(item => item.type === 'listening').length;
+
             const listeningDiv = document.createElement("div");
-            listeningDiv.className = "listening-box";
+            listeningDiv.className = (listeningBlocksCount === 1 && totalQuestions >= 5)
+                ? "listening-box is-sticky-audio"
+                : "listening-box";
             listeningDiv.id = `listening-block-${itemIdx}`;
             listeningDiv.dataset.maxPlays = String(maxPlays);
             listeningDiv.dataset.playedCount = "0";
@@ -2925,7 +3008,7 @@ function renderSavedExercise(lesson, viewport, isAdmin = false) {
                 </div>
                 ${hasAudioUrl ? `
                     <div class="listening-controls">
-                        <audio id="audio-player-${itemIdx}" controls src="${escapeHtml(q.audio_url)}" style="flex:1; min-width:240px; height:38px;"></audio>
+                        <audio id="audio-player-${itemIdx}" controls src="${escapeHtml(playableUrl)}" style="flex:1; min-width:240px; height:38px;"></audio>
                         <select class="listening-speed-select" onchange="document.getElementById('audio-player-${itemIdx}').playbackRate = Number(this.value)">
                             <option value="0.75">Tốc độ 0.75x</option>
                             <option value="1" selected>Chuẩn 1.0x</option>
@@ -2954,7 +3037,14 @@ function renderSavedExercise(lesson, viewport, isAdmin = false) {
             `;
 
             container.appendChild(listeningDiv);
+            
 
+            if (listeningDiv.classList.contains("is-sticky-audio")) {
+                const topbar = viewport.querySelector(".exam-topbar-sticky");
+                if (topbar) {
+                    listeningDiv.style.top = `${Math.max(topbar.offsetHeight - 16, 76)}px`;
+                }
+            }
             if (hasAudioUrl) {
                 const audioEl = document.getElementById(`audio-player-${itemIdx}`);
                 audioEl?.addEventListener("play", () => {
@@ -2980,8 +3070,10 @@ function renderSavedExercise(lesson, viewport, isAdmin = false) {
         card.className = "quiz-card";
 
         if (q.type === 'passage') {
+            const isPartInstruction = /^part\s+/i.test((q.content || "").trim()) || quizList.some(item => item.type === 'listening');
+            const blockLabel = isPartInstruction ? "📌 Hướng dẫn phần làm bài" : "📖 Đoạn văn đọc hiểu";
             card.style.background = "var(--bg-subtle)";
-            card.innerHTML = `<div style="font-weight:700; color:var(--primary); margin-bottom:8px;">📖 Đoạn văn đọc hiểu</div><p style="white-space: pre-wrap; line-height: 1.65; margin:0; color:var(--text-main);">${escapeHtml(q.content)}</p>`;
+            card.innerHTML = `<div style="font-weight:700; color:var(--primary); margin-bottom:8px;">${blockLabel}</div><p style="white-space: pre-wrap; line-height: 1.65; margin:0; color:var(--text-main);">${escapeHtml(q.content)}</p>`;
             card.dataset.type = 'passage';
             container.appendChild(card);
             return;
