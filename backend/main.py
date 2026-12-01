@@ -8,7 +8,7 @@ import secrets
 import PyPDF2
 import docx
 import urllib.parse
-
+import re
 #! GOI HAM LA BO 
 
 from typing import List, Optional
@@ -30,6 +30,7 @@ import requests
 from sqlalchemy.orm import Session
 import sys 
 import asyncio
+from google.auth.transport.requests import Request as GoogleAuthRequest
 
 filter_warnings = True
 
@@ -262,6 +263,11 @@ class FlashcardProgressRequest(BaseModel):
     flashcard_id: int
     status: str
 
+
+class DriveUploadSessionRequest(BaseModel):
+    filename: str
+    mime_type: str
+    file_size: int
 #! ==========================================
 #! CHUỖI HỌC TẬP (STREAK)
 #! ==========================================
@@ -448,12 +454,11 @@ def auth_callback(request: Request, db: Session = Depends(get_db)):
 # !AI & SEARCH ENDPOINTS
 # !==========================================
 GEMINI_MODELS_FALLBACK = [
-    "gemini-2.5-flash",
     "gemini-2.5-flash-lite",
-    "gemini-2.0-flash",
+    "gemini-2.5-flash",
 ]
 
-async def call_gemini_api(payload_body: dict, timeout: float = 35.0) -> str:
+async def call_gemini_api(payload_body: dict, timeout: float = 25.0) -> str:
     last_error = "Gemini API không phản hồi."
     async with httpx.AsyncClient() as client:
         for model_name in GEMINI_MODELS_FALLBACK:
@@ -461,22 +466,27 @@ async def call_gemini_api(payload_body: dict, timeout: float = 35.0) -> str:
             for attempt in range(2):
                 try:
                     res = await client.post(url, json=payload_body, timeout=timeout)
-                    data = res.json()
-                    if res.status_code == 200 and "candidates" in data:
-                        return data["candidates"][0]["content"]["parts"][0]["text"].strip()
+                    if res.status_code == 200:
+                        data = res.json()
+                        if "candidates" in data:
+                            return data["candidates"][0]["content"]["parts"][0]["text"].strip()
 
-                    last_error = data.get("error", {}).get("message", f"HTTP {res.status_code}")
-                    # Nếu server quá tải (503) hoặc giới hạn tốc độ (429), đợi 1.5s rồi thử lại / đổi model
+                    err_msg = ""
+                    try:
+                        err_msg = res.json().get("error", {}).get("message", "")
+                    except Exception:
+                        pass
+                    last_error = err_msg or f"HTTP {res.status_code}"
+
                     if res.status_code in (429, 503):
-                        await asyncio.sleep(1.5)
+                        await asyncio.sleep(0.6 * (attempt + 1))
                         continue
                     break
                 except Exception as req_err:
                     last_error = str(req_err)
-                    await asyncio.sleep(1.0)
+                    await asyncio.sleep(0.4)
 
-    raise HTTPException(status_code=503, detail=f"Hệ thống AI đang quá tải, vui lòng thử lại sau ít phút ({last_error})")
-
+    raise HTTPException(status_code=503, detail=f"AI tạm quá tải ({last_error})")
 
 @app.post("/api/ai/smart-search")
 async def ai_smart_search(payload: SmartSearchRequest, db: Session = Depends(get_db)):
@@ -1088,6 +1098,11 @@ DEFAULT_HOME_INTRO = {
 
 
 AUDIO_STREAM_CACHE: dict[str, tuple[bytes, str]] = {}
+MAX_STREAM_CHUNK_BYTES = 2 * 1024 * 1024  # 2MB/gói để luôn nằm dưới ngưỡng 4.5MB của Vercel
+
+def _iter_bytes(data: bytes, chunk_size: int = 524288):
+    for i in range(0, len(data), chunk_size):
+        yield data[i:i + chunk_size]
 
 @app.get("/api/audio/{drive_file_id}")
 def stream_drive_audio(drive_file_id: str, request: Request):
@@ -1109,24 +1124,23 @@ def stream_drive_audio(drive_file_id: str, request: Request):
                 mime_type = "audio/ogg"
 
             audio_bytes = service.files().get_media(fileId=drive_file_id).execute()
-            if len(AUDIO_STREAM_CACHE) > 20:
-                AUDIO_STREAM_CACHE.clear()
+            if len(AUDIO_STREAM_CACHE) >= 6:
+                AUDIO_STREAM_CACHE.pop(next(iter(AUDIO_STREAM_CACHE)))
             AUDIO_STREAM_CACHE[drive_file_id] = (audio_bytes, mime_type)
 
         total_size = len(audio_bytes)
         range_header = request.headers.get("range")
 
         if range_header:
-            # Xử lý yêu cầu tua (bytes=start-end) của trình duyệt
             range_val = range_header.replace("bytes=", "").strip()
             parts = range_val.split("-")
             start = int(parts[0]) if parts[0] else 0
-            end = int(parts[1]) if len(parts) > 1 and parts[1] else total_size - 1
-            end = min(end, total_size - 1)
+            req_end = int(parts[1]) if len(parts) > 1 and parts[1] else total_size - 1
+            end = min(req_end, start + MAX_STREAM_CHUNK_BYTES - 1, total_size - 1)
             chunk = audio_bytes[start:end + 1]
 
-            return Response(
-                content=chunk,
+            return StreamingResponse(
+                _iter_bytes(chunk),
                 status_code=206,
                 media_type=mime_type,
                 headers={
@@ -1137,8 +1151,8 @@ def stream_drive_audio(drive_file_id: str, request: Request):
                 },
             )
 
-        return Response(
-            content=audio_bytes,
+        return StreamingResponse(
+            _iter_bytes(audio_bytes),
             status_code=200,
             media_type=mime_type,
             headers={
@@ -1166,7 +1180,62 @@ async def admin_upload_listening_audio(
     return {"audio_url": direct_url, "file_name": res["file_name"]}
 
 
+@app.post("/api/admin/drive-upload-session")
+def create_drive_resumable_session(
+    payload: DriveUploadSessionRequest,
+    request: Request,
+    _admin_id: int = Depends(get_admin_user)
+):
+    validate_upload(payload.filename, payload.mime_type, payload.file_size)
+    creds = _get_drive_credentials()
+    creds.refresh(GoogleAuthRequest())
 
+    metadata = {"name": payload.filename}
+    if GOOGLE_DRIVE_FOLDER_ID:
+        metadata["parents"] = [GOOGLE_DRIVE_FOLDER_ID]
+
+    origin = request.headers.get("origin") or BASE_URL
+    init_res = requests.post(
+        "https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id,webViewLink,webContentLink",
+        headers={
+            "Authorization": f"Bearer {creds.token}",
+            "Content-Type": "application/json; charset=UTF-8",
+            "X-Upload-Content-Type": payload.mime_type,
+            "X-Upload-Content-Length": str(payload.file_size),
+            "Origin": origin,
+        },
+        json=metadata,
+        timeout=15.0,
+    )
+    if init_res.status_code not in (200, 201):
+        raise HTTPException(status_code=502, detail="Không khởi tạo được phiên tải lên Google Drive.")
+
+    upload_uri = init_res.headers.get("Location")
+    return {"upload_uri": upload_uri}
+
+
+@app.post("/api/admin/drive-finalize/{drive_file_id}")
+def finalize_drive_direct_upload(
+    drive_file_id: str,
+    _admin_id: int = Depends(get_admin_user)
+):
+    service = _get_drive_service()
+    service.permissions().create(
+        fileId=drive_file_id,
+        body={"role": "reader", "type": "anyone"},
+    ).execute()
+    meta = service.files().get(
+        fileId=drive_file_id,
+        fields="id, name, mimeType, webViewLink, webContentLink"
+    ).execute()
+    return {
+        "drive_file_id": meta.get("id"),
+        "file_name": meta.get("name"),
+        "mime_type": meta.get("mimeType"),
+        "web_view_link": meta.get("webViewLink"),
+        "web_content_link": meta.get("webContentLink"),
+        "audio_url": f"/api/audio/{meta.get('id')}",
+    }
 
 @app.get("/api/settings/home")
 def get_home_intro(db: Session = Depends(get_db)):
@@ -1328,6 +1397,279 @@ def get_lesson_by_id(lesson_id: int, db: Session = Depends(get_db)):
         
     return result
 
+
+
+def _extract_text_from_bytes(file_bytes: bytes, filename: str) -> str:
+    ext = os.path.splitext(filename or "")[1].lower()
+    extracted_text = ""
+    if ext == ".pdf":
+        pdf_reader = PyPDF2.PdfReader(io.BytesIO(file_bytes))
+        for page in pdf_reader.pages:
+            extracted_text += (page.extract_text() or "") + "\n"
+    elif ext == ".docx":
+        doc = docx.Document(io.BytesIO(file_bytes))
+        for para in doc.paragraphs:
+            line_parts = []
+            for run in para.runs:
+                txt = run.text or ""
+                if not txt:
+                    continue
+                is_marked = False
+                try:
+                    if run.font.highlight_color is not None:
+                        is_marked = True
+                except ValueError:
+                    pass
+                rPr = run._r.rPr
+                if rPr is not None and not is_marked:
+                    xml_str = rPr.xml
+                    if ('w:highlight' in xml_str and 'w:val="none"' not in xml_str) or (
+                        'w:shd' in xml_str and 'w:fill="auto"' not in xml_str and 'w:fill="FFFFFF"' not in xml_str
+                    ):
+                        is_marked = True
+                try:
+                    if not is_marked and run.font.color and run.font.color.rgb:
+                        if str(run.font.color.rgb).upper() not in ("000000", "NONE"):
+                            is_marked = True
+                except Exception:
+                    pass
+                if is_marked and txt.strip():
+                    line_parts.append(f" [[HIGHLIGHTED_ANSWER: {txt.strip()}]] ")
+                else:
+                    line_parts.append(txt)
+            full_line = "".join(line_parts).strip()
+            if full_line:
+                extracted_text += full_line + "\n"
+        for table in doc.tables:
+            for row in table.rows:
+                extracted_text += " | ".join(cell.text.strip() for cell in row.cells) + "\n"
+    else:
+        raise HTTPException(
+            status_code=400,
+            detail="Định dạng đề bài chỉ hỗ trợ .pdf hoặc .docx (nếu là file .doc cũ hãy lưu lại thành .docx)."
+        )
+    return extracted_text.strip()
+
+
+def _split_exam_body_and_key(extracted_text: str) -> tuple[str, str]:
+    """Tách phần đề bài (câu 1-40) và phần Bảng đáp án / Lời giải chi tiết ở cuối file."""
+    search_start = len(extracted_text) // 3
+    tail_text = extracted_text[search_start:]
+    match = re.search(
+        r'(?im)^\s*(?:BẢNG\s+ĐÁP\s+ÁN|ĐÁP\s+ÁN(?:\s+(?:VÀ\s+)?(?:HƯỚNG\s+DẪN\s+GIẢI|CHI\s+TIẾT))?|HƯỚNG\s+DẪN\s+GIẢI(?:\s+CHI\s+TIẾT)?|LỜI\s+GIẢI(?:\s+CHI\s+TIẾT)?|KEY\s+CHI\s+TIẾT|ANSWER\s+KEY)\s*[:\-]?\s*$',
+        tail_text,
+    )
+    if match:
+        split_idx = search_start + match.start()
+        return extracted_text[:split_idx].strip(), extracted_text[split_idx:].strip()
+    return extracted_text.strip(), ""
+
+
+def _extract_answer_key_map(key_text: str) -> dict[int, str]:
+    """Tách nhanh bảng đáp án cuối file dạng: 1. A | 2-B | Câu 3: C | Question 4: Đáp án D"""
+    if not key_text:
+        return {}
+    pairs = re.findall(
+        r'(?:Question|Câu)?\s*(\d{1,2})\s*[\.\:\-\)]\s*(?:Đáp\s*án|Chọn)?\s*([A-D])\b',
+        key_text,
+        flags=re.I,
+    )
+    return {int(num): ans.upper() for num, ans in pairs}
+
+
+def _split_blocks_into_chunks(body_text: str, max_chars: int = 8500) -> list[str]:
+    """Chia đề theo ranh giới từng bài đọc / nhóm câu hỏi để không tách rời đoạn văn khỏi câu hỏi."""
+    capped_text = body_text[:60000]
+    blocks = re.split(
+        r'(?=\n\s*(?:Read the following|Mark the letter|PART\s+\d+|Part\s+\d+|Question\s+\d+[\.\:\)]|Câu\s+\d+[\.\:\)]))',
+        capped_text,
+    )
+    chunks = []
+    current = ""
+    for block in blocks:
+        if len(current) + len(block) > max_chars and current.strip():
+            chunks.append(current.strip())
+            current = block
+        else:
+            current += block
+    if current.strip():
+        chunks.append(current.strip())
+    return chunks or [capped_text]
+
+
+def _fast_regex_parse_quiz(extracted_text: str) -> list:
+    """
+    Bóc đề trắc nghiệm & đề THPTQG tổng hợp (40 câu + bài đọc/đục lỗ/sắp xếp) trong ~0.05s.
+    """
+    body_text, key_text = _split_exam_body_and_key(extracted_text)
+    answer_map = _extract_answer_key_map(key_text)
+
+    sections = re.split(
+        r'(?=(?:^|\n)\s*(?:Read the following|Mark the letter|PART\s+\d+|Part\s+\d+))',
+        body_text,
+        flags=re.I,
+    )
+
+    items = []
+    q_pattern = re.compile(
+        r'(?:^|\n)\s*(?:(?:Question|Câu)\s*)?(\d{1,2})\s*[\.\:\)]\s*(.*?)(?=(?:\n\s*(?:(?:Question|Câu)\s*)?\d{1,2}\s*[\.\:\)]|\Z))',
+        flags=re.S | re.I,
+    )
+
+    for sec in sections:
+        sec = sec.strip()
+        if not sec:
+            continue
+
+        q_matches = list(q_pattern.finditer(sec))
+        if not q_matches:
+            continue
+
+        intro_text = sec[:q_matches[0].start()].strip()
+        intro_lines = [ln.strip() for ln in intro_text.splitlines() if ln.strip()]
+        if intro_lines and re.match(r'^Mark the letter\b', intro_lines[0], flags=re.I):
+            intro_body = "\n".join(intro_lines[1:]).strip()
+        else:
+            intro_body = intro_text
+
+        if len(intro_body) >= 140:
+            clean_passage = re.sub(r'\[\[HIGHLIGHTED_ANSWER:\s*(.*?)\s*\]\]', r'\1', intro_body)
+            items.append({"type": "passage", "content": clean_passage})
+
+        for m in q_matches:
+            q_num = int(m.group(1))
+            raw_block = m.group(2).strip()
+
+            # Tách thân câu hỏi và cụm phương án A, B, C, D (hỗ trợ cả dòng dọc lẫn dòng ngang)
+            opt_split = re.split(
+                r'(?:^|\n|\t|\s+)(?=(?:\[\[HIGHLIGHTED_ANSWER:\s*)?A[\.\)]\s+)',
+                raw_block,
+                maxsplit=1,
+            )
+            if len(opt_split) < 2:
+                continue
+
+            q_stem = re.sub(r'\[\[HIGHLIGHTED_ANSWER:\s*(.*?)\s*\]\]', r'\1', opt_split[0]).strip()
+            opts_raw = opt_split[1].strip()
+
+            raw_opts = re.split(
+                r'(?:^|\n|\t|\s+)(?=(?:\[\[HIGHLIGHTED_ANSWER:\s*)?[B-D][\.\)]\s+)',
+                opts_raw,
+            )
+            clean_opts = []
+            correct_ans = ""
+
+            for ro in raw_opts:
+                ro = ro.strip()
+                if not ro:
+                    continue
+                is_highlighted = "[[HIGHLIGHTED_ANSWER:" in ro
+                clean_opt = re.sub(r'\[\[HIGHLIGHTED_ANSWER:\s*(.*?)\s*\]\]', r'\1', ro).strip()
+                if re.match(r'^[A-D][\.\)]\s+', clean_opt):
+                    clean_opts.append(clean_opt)
+                    if is_highlighted:
+                        correct_ans = clean_opt
+
+            if len(clean_opts) < 2:
+                continue
+
+            if not correct_ans and q_num in answer_map:
+                target_letter = answer_map[q_num]
+                correct_ans = next(
+                    (o for o in clean_opts if re.match(rf'^{target_letter}[\.\)]\s*', o, flags=re.I)),
+                    "",
+                )
+
+            items.append({
+                "type": "question",
+                "question": f"Question {q_num}: {q_stem}" if q_stem else f"Question {q_num}",
+                "options": clean_opts,
+                "correct_answer": correct_ans or clean_opts[0],
+                "explanation": "",
+            })
+
+    return items
+
+
+async def _parse_quiz_with_chunking(extracted_text: str, exercise_type: str) -> list:
+    # 1. Ưu tiên bóc siêu tốc bằng Regex cho đề trắc nghiệm / đọc hiểu / THPTQG chuẩn
+    if exercise_type in ("mixed", "reading", "thptqg"):
+        fast_items = _fast_regex_parse_quiz(extracted_text)
+        q_count = sum(1 for i in fast_items if i.get("type") == "question")
+        # Nếu là đề THPTQG (thường 40 câu) hoặc đề trắc nghiệm chuẩn bắt được >= 5 câu -> trả ngay
+        if (exercise_type == "thptqg" and q_count >= 15) or (exercise_type in ("mixed", "reading") and q_count >= 5):
+            return fast_items
+
+    # 2. Fallback sang AI chia cụm song song (cho đề hỗn hợp có cả tự luận/điền từ hoặc format đặc thù)
+    body_text, key_text = _split_exam_body_and_key(extracted_text)
+    answer_map = _extract_answer_key_map(key_text)
+    chunks = _split_blocks_into_chunks(body_text, max_chars=8500)
+    semaphore = asyncio.Semaphore(4)
+
+    base_rules = """
+    QUY TẮC BẮT BUỘC:
+    1. Trích xuất NGUYÊN VĂN đoạn văn/quảng cáo/tờ rơi/đục lỗ, câu hỏi và các lựa chọn (A/B/C/D hoặc True/False). Không tự bịa câu hỏi mới.
+    2. Nếu có thẻ `[[HIGHLIGHTED_ANSWER: ...]]`, đó chắc chắn là đáp án đúng (xóa thẻ này khi xuất JSON).
+    3. Với câu trắc nghiệm, "correct_answer" PHẢI khớp chính xác 1 phần tử trong "options" (VD: "A. ...").
+    4. Với câu tự luận / viết lại câu / điền từ không có lựa chọn A/B/C/D trong đề tổng hợp, dùng `"type": "writing"`.
+    5. Đặt `"explanation": ""` để tối ưu tốc độ. Chỉ trả về JSON Array hợp lệ.
+    """
+
+    schema_map = {
+        "thptqg": '[{"type":"passage","content":"Toàn bộ bài đọc / quảng cáo / tờ rơi / đoạn đục lỗ"},{"type":"question","question":"Question 1: ... (ghi đủ các câu a, b, c, d nếu là câu sắp xếp)","options":["A. ...","B. ...","C. ...","D. ..."],"correct_answer":"A. ...","explanation":""}]',
+        "mixed": '[{"type":"passage","content":"Đoạn văn đọc hiểu / đục lỗ (nếu có)"},{"type":"question","question":"...","options":["A. ...","B. ...","C. ...","D. ..."],"correct_answer":"A. ...","explanation":""},{"type":"writing","question":"Câu tự luận / viết lại câu (nếu có)","correct_answer":"Đáp án mẫu","explanation":""}]',
+        "listening": '[{"type":"listening","audio_url":"","transcript":"Nguyên văn bài nghe (nếu có)","max_plays":2},{"type":"passage","content":"Tiêu đề phần"},{"type":"question","question":"...","options":["A. True","B. False"],"correct_answer":"A. True","explanation":""},{"type":"writing","question":"...","correct_answer":"...","explanation":""}]',
+        "speaking": '[{"type":"speaking","mode":"qa","prompt":"...","sample_answer":"...","explanation":""}]',
+        "reading": '[{"type":"passage","content":"..."},{"type":"question","question":"...","options":["A. ...","B. ...","C. ...","D. ..."],"correct_answer":"...","explanation":""}]',
+        "writing": '[{"type":"writing","question":"...","correct_answer":"...","explanation":""}]',
+    }
+    schema_hint = schema_map.get(exercise_type, schema_map["mixed"])
+
+    async def parse_one_chunk(chunk_text: str) -> list:
+        async with semaphore:
+            prompt = f"{base_rules}\nĐịnh dạng JSON mẫu:\n{schema_hint}\n\nNội dung cụm:\n{chunk_text}"
+            payload_body = {
+                "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+                "generationConfig": {
+                    "response_mime_type": "application/json",
+                    "thinkingConfig": {"thinkingBudget": 0},
+                },
+            }
+            raw_json = await call_gemini_api(payload_body, timeout=25.0)
+            start_arr = raw_json.find("[")
+            end_arr = raw_json.rfind("]")
+            clean_json = raw_json[start_arr:end_arr + 1] if (start_arr != -1 and end_arr != -1) else raw_json
+            return json.loads(clean_json)
+
+    chunk_results = await asyncio.gather(*(parse_one_chunk(c) for c in chunks))
+    merged = []
+    seen_questions = set()
+
+    for idx, items in enumerate(chunk_results):
+        for item in items:
+            if idx > 0 and item.get("type") == "listening":
+                continue
+            if item.get("type") == "question":
+                q_text = (item.get("question") or "").strip()
+                q_sig = re.sub(r'\s+', ' ', q_text.lower())[:90]
+                if q_sig and q_sig in seen_questions:
+                    continue
+                seen_questions.add(q_sig)
+
+                num_match = re.search(r'(?:Question|Câu)?\s*(\d{1,2})\b', q_text, flags=re.I)
+                if num_match and int(num_match.group(1)) in answer_map and isinstance(item.get("options"), list):
+                    letter = answer_map[int(num_match.group(1))]
+                    matched_opt = next(
+                        (o for o in item["options"] if re.match(rf'^{letter}[\.\)]\s*', str(o).strip(), flags=re.I)),
+                        None,
+                    )
+                    if matched_opt:
+                        item["correct_answer"] = matched_opt
+
+            merged.append(item)
+    return merged
+
+
 @app.post("/api/lessons")
 async def create_lesson(
     title: str = Form(...),
@@ -1338,6 +1680,7 @@ async def create_lesson(
     time_limit: Optional[int] = Form(None),
     question_count: Optional[int] = Form(None),
     exercise_type: Optional[str] = Form("mixed"),
+    preuploaded_audio_url: str = Form(""),
     file: Optional[UploadFile] = File(None),
     audio_file: Optional[UploadFile] = File(None),
     admin_id: int = Depends(get_admin_user),
@@ -1345,28 +1688,35 @@ async def create_lesson(
 ):
     has_main_file = bool(file and file.filename)
     has_audio_file = bool(audio_file and audio_file.filename)
+    uploaded_audio_url = preuploaded_audio_url.strip()
 
-    if not has_main_file and not has_audio_file:
+    if not has_main_file and not has_audio_file and not uploaded_audio_url:
         raise HTTPException(status_code=400, detail="Vui lòng chọn ít nhất 1 file tài liệu hoặc file âm thanh.")
 
+    file_bytes = b""
+    upload_res = None
+    ai_warning = ""
+
     try:
-        upload_res = None
         if has_main_file:
             file_bytes = await file.read()
             validate_upload(file.filename, file.content_type, len(file_bytes))
-            upload_res = upload_file_to_drive(file_bytes, file.filename, file.content_type or "application/octet-stream")
 
-        uploaded_audio_url = ""
-        if has_audio_file:
+        if has_audio_file and not uploaded_audio_url:
             audio_bytes = await audio_file.read()
             validate_upload(audio_file.filename, audio_file.content_type, len(audio_bytes))
-            audio_res = upload_file_to_drive(audio_bytes, audio_file.filename, audio_file.content_type or "audio/mpeg")
+            audio_res = await asyncio.to_thread(
+                upload_file_to_drive,
+                audio_bytes,
+                audio_file.filename,
+                audio_file.content_type or "audio/mpeg",
+            )
             uploaded_audio_url = f"/api/audio/{audio_res['drive_file_id']}"
-            if not upload_res:
+            if not has_main_file:
                 upload_res = audio_res
     except DriveServiceError as d_err:
         raise HTTPException(status_code=400, detail=str(d_err))
-    
+
     quiz_data_json = None
     actual_question_count = question_count
 
@@ -1376,155 +1726,57 @@ async def create_lesson(
             (file.content_type and file.content_type.startswith("audio/"))
             or main_ext in (".mp3", ".wav", ".m4a", ".ogg")
         )
-        if is_main_audio or (not has_main_file and has_audio_file):
+
+        if is_main_audio or (not has_main_file and (has_audio_file or uploaded_audio_url)):
+            if has_main_file and not upload_res:
+                try:
+                    upload_res = await asyncio.to_thread(
+                        upload_file_to_drive,
+                        file_bytes,
+                        file.filename,
+                        file.content_type or "application/octet-stream",
+                    )
+                except DriveServiceError as d_err:
+                    raise HTTPException(status_code=400, detail=str(d_err))
             direct_url = uploaded_audio_url or f"/api/audio/{upload_res['drive_file_id']}"
-            default_listening = [{
-                "type": "listening",
-                "audio_url": direct_url,
-                "transcript": "",
-                "max_plays": 2
-            }]
-            quiz_data_json = json.dumps(default_listening, ensure_ascii=False)
+            quiz_data_json = json.dumps(
+                [{"type": "listening", "audio_url": direct_url, "transcript": "", "max_plays": 2}],
+                ensure_ascii=False,
+            )
             actual_question_count = 0
         else:
-            extracted_text = ""
-            try:
-                if main_ext == ".pdf":
-                    pdf_reader = PyPDF2.PdfReader(io.BytesIO(file_bytes))
-                    for page in pdf_reader.pages:
-                        extracted_text += (page.extract_text() or "") + "\n"
-                elif main_ext == ".docx":
-                    doc = docx.Document(io.BytesIO(file_bytes))
-                    for para in doc.paragraphs:
-                        line_parts = []
-                        for run in para.runs:
-                            txt = run.text or ""
-                            if not txt:
-                                continue
-
-                            is_marked = False
-                            try:
-                                if run.font.highlight_color is not None:
-                                    is_marked = True
-                            except ValueError:
-                                pass
-
-                            rPr = run._r.rPr
-                            if rPr is not None and not is_marked:
-                                xml_str = rPr.xml
-                                if ('w:highlight' in xml_str and 'w:val="none"' not in xml_str) or (
-                                    'w:shd' in xml_str and 'w:fill="auto"' not in xml_str and 'w:fill="FFFFFF"' not in xml_str
-                                ):
-                                    is_marked = True
-
-                            try:
-                                if not is_marked and run.font.color and run.font.color.rgb:
-                                    if str(run.font.color.rgb).upper() not in ("000000", "NONE"):
-                                        is_marked = True
-                            except Exception:
-                                pass
-
-                            # Bọc trực tiếp phương án được tô sáng để không bị nhầm với các đáp án cùng dòng
-                            if is_marked and txt.strip():
-                                line_parts.append(f" [[HIGHLIGHTED_ANSWER: {txt.strip()}]] ")
-                            else:
-                                line_parts.append(txt)
-
-                        full_line = "".join(line_parts).strip()
-                        if full_line:
-                            extracted_text += full_line + "\n"
-
-                    for table in doc.tables:
-                        for row in table.rows:
-                            extracted_text += " | ".join(cell.text.strip() for cell in row.cells) + "\n"
-                else:
-                    raise HTTPException(status_code=400, detail="Định dạng đề bài chỉ hỗ trợ .pdf hoặc .docx (nếu là file .doc cũ hãy lưu lại thành .docx).")
-            except HTTPException:
-                raise
-            except Exception as parse_err:
-                print("❌ Lỗi đọc nội dung file:", repr(parse_err))
-                raise HTTPException(status_code=400, detail=f"Không thể đọc file '{file.filename}': {str(parse_err)}")
-
-            if not extracted_text.strip():
+            extracted_text = _extract_text_from_bytes(file_bytes, file.filename)
+            if not extracted_text:
                 raise HTTPException(status_code=400, detail="File không có nội dung văn bản.")
 
-            base_rules = """
-            QUY TẮC BẮT BUỘC:
-            1. Trích xuất nguyên văn toàn bộ hướng dẫn từng phần (Part 1, Part 2...), câu hỏi, các lựa chọn (A/B/C/D hoặc True/False) và kịch bản bài nghe (nếu có). Không tự bịa thêm câu hỏi mới.
-            2. Về đáp án ("correct_answer"):
-               - Nếu một lựa chọn có gắn thẻ `[[HIGHLIGHTED_ANSWER: ...]]`, đó CHẮC CHẮN là đáp án đúng của câu hỏi đó (tuyệt đối ưu tiên theo thẻ đánh dấu này, bỏ qua thẻ `[[HIGHLIGHTED_ANSWER: ...]]` khi xuất chuỗi ra JSON).
-               - Chỉ khi cả câu không có thẻ `[[HIGHLIGHTED_ANSWER: ...]]` và không có bảng Answer Key cuối file thì bạn mới tự giải.
-            3. Với câu trắc nghiệm (kể cả 2 lựa chọn True/False hay 3-4 lựa chọn A/B/C/D), "correct_answer" PHẢI khớp chính xác từng ký tự với 1 phần tử trong mảng "options" (ví dụ: "A. True" hoặc "B. False").
-            4. Luôn viết giải thích kiến thức tiếng Việt ngắn gọn, rõ ràng (từ vựng/ngữ cảnh/cấu trúc) lý giải vì sao đáp án đó đúng vào trường "explanation", KHÔNG viết "Đáp án đã được đánh dấu trong tài liệu".
-            5. Chỉ trả về JSON Array hợp lệ.
-            """
+            drive_task = (
+                asyncio.to_thread(
+                    upload_file_to_drive,
+                    file_bytes,
+                    file.filename,
+                    file.content_type or "application/octet-stream",
+                )
+                if (has_main_file and not upload_res)
+                else asyncio.sleep(0, result=upload_res)
+            )
+            effective_ex_type = "thptqg" if lesson_type == "thptqg" else (exercise_type or "mixed")
+            ai_task = _parse_quiz_with_chunking(extracted_text, effective_ex_type)
 
-            if exercise_type == "listening":
-                prompt = f"""
-                {base_rules}
-                Đây là đề bài nghe (Listening) có thể gồm nhiều phần (Part 1, Part 2...) với các dạng câu khác nhau (True/False, trắc nghiệm A/B/C/D, hoặc điền từ/trả lời ngắn).
-                Hãy trích xuất theo đúng thứ tự trong tài liệu:
-                [
-                    {{"type": "listening", "audio_url": "", "transcript": "Nguyên văn bài nghe/hội thoại (nếu có trong file, không có thì để chuỗi rỗng)", "max_plays": 2}},
-                    {{"type": "passage", "content": "Tiêu đề & hướng dẫn của từng phần (VD: Part one: You will hear...)"}},
-                    {{"type": "question", "question": "Nguyên văn câu hỏi trắc nghiệm hoặc True/False", "options": ["A. True", "B. False"], "correct_answer": "A. True", "explanation": "Giải thích tiếng Việt"}},
-                    {{"type": "writing", "question": "Nguyên văn câu hỏi điền từ / trả lời ngắn (nếu câu đó không có các lựa chọn A/B/C)", "correct_answer": "Từ/cụm từ đáp án đúng", "explanation": "Giải thích tiếng Việt"}}
-                ]
-                Nội dung tài liệu:
-                {extracted_text[:30000]}
-                """
-            elif exercise_type == "speaking":
-                prompt = f"""
-                {base_rules}
-                Trích xuất các đề bài luyện nói (đọc thành tiếng hoặc trả lời câu hỏi) kèm bài mẫu:
-                [
-                    {{"type": "speaking", "mode": "qa", "prompt": "Nguyên văn yêu cầu/câu hỏi nói", "sample_answer": "Câu trả lời mẫu tiếng Anh", "explanation": "Gợi ý từ vựng & cấu trúc"}}
-                ]
-                Nội dung tài liệu:
-                {extracted_text[:30000]}
-                """
-            elif exercise_type == "reading":
-                prompt = f"""
-                {base_rules}
-                Trích xuất đoạn văn đọc hiểu và toàn bộ câu hỏi kèm đáp án:
-                [
-                    {{"type": "passage", "content": "Nguyên văn đoạn văn đọc hiểu"}},
-                    {{"type": "question", "question": "Nguyên văn câu hỏi", "options": ["A. ...", "B. ...", "C. ...", "D. ..."], "correct_answer": "Chuỗi khớp 1 lựa chọn", "explanation": "Giải thích tiếng Việt"}}
-                ]
-                Nội dung tài liệu:
-                {extracted_text[:30000]}
-                """
-            elif exercise_type == "writing":
-                prompt = f"""
-                {base_rules}
-                Trích xuất toàn bộ câu hỏi tự luận / viết lại câu kèm đáp án:
-                [
-                    {{"type": "writing", "question": "Nguyên văn câu hỏi hoặc câu gốc", "correct_answer": "Đáp án đúng lấy từ file", "explanation": "Giải thích cấu trúc tiếng Việt"}}
-                ]
-                Nội dung tài liệu:
-                {extracted_text[:30000]}
-                """
+            drive_out, ai_out = await asyncio.gather(drive_task, ai_task, return_exceptions=True)
+
+            if isinstance(drive_out, Exception):
+                raise HTTPException(status_code=400, detail=f"Lỗi Google Drive: {drive_out}")
+            upload_res = drive_out
+
+            if isinstance(ai_out, Exception):
+                ai_warning = "AI đang quá tải nên hệ thống đã lưu sẵn file lên Drive. Hãy mở 'Sửa đề' và bấm 'AI bóc đề lại'."
+                fallback_items = []
+                if uploaded_audio_url:
+                    fallback_items.append({"type": "listening", "audio_url": uploaded_audio_url, "transcript": "", "max_plays": 2})
+                quiz_data_json = json.dumps(fallback_items, ensure_ascii=False)
+                actual_question_count = 0
             else:
-                prompt = f"""
-                {base_rules}
-                Trích xuất toàn bộ câu hỏi trắc nghiệm (4 đáp án hoặc True/False) kèm đáp án:
-                [
-                    {{"type": "question", "question": "Nguyên văn câu hỏi", "options": ["A. ...", "B. ...", "C. ...", "D. ..."], "correct_answer": "Chuỗi khớp 1 lựa chọn", "explanation": "Giải thích tiếng Việt"}}
-                ]
-                Nội dung tài liệu:
-                {extracted_text[:30000]}
-                """
-
-            payload_body = {
-                "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-                "generationConfig": {"response_mime_type": "application/json"},
-            }
-
-            try:
-                raw_json = await call_gemini_api(payload_body, timeout=60.0)
-                parsed_items = json.loads(raw_json)
-
-                # Tự động gắn link file MP3/WAV vừa upload vào khối listening
+                parsed_items = ai_out
                 if uploaded_audio_url:
                     has_listening_block = False
                     for item in parsed_items:
@@ -1536,46 +1788,92 @@ async def create_lesson(
                             "type": "listening",
                             "audio_url": uploaded_audio_url,
                             "transcript": "",
-                            "max_plays": 2
+                            "max_plays": 2,
                         })
-
                 quiz_data_json = json.dumps(parsed_items, ensure_ascii=False)
                 actual_question_count = sum(1 for item in parsed_items if item.get("type") not in ("passage", "listening"))
-            except HTTPException as http_e:
-                raise http_e
-            except Exception as e:
-                print("❌ Lỗi trích xuất đề từ file:", str(e))
-                raise HTTPException(status_code=500, detail="Lỗi khi trích xuất câu hỏi từ file.")
+
+    if has_main_file and not upload_res:
+        try:
+            upload_res = await asyncio.to_thread(
+                upload_file_to_drive,
+                file_bytes,
+                file.filename,
+                file.content_type or "application/octet-stream",
+            )
+        except DriveServiceError as d_err:
+            raise HTTPException(status_code=400, detail=str(d_err))
 
     db_lesson = Lesson(
         title=title,
         level=level,
-        summary=summary,
+        summary=ai_warning or summary,
         keywords=keywords,
         content="",
         type=lesson_type,
         time_limit=time_limit,
         question_count=actual_question_count,
-        quiz_data=quiz_data_json
+        quiz_data=quiz_data_json,
     )
     db.add(db_lesson)
     db.commit()
     db.refresh(db_lesson)
 
     if upload_res:
-        db_doc = LessonDocument(
+        db.add(LessonDocument(
             lesson_id=db_lesson.id,
             file_name=upload_res["file_name"],
             mime_type=upload_res["mime_type"],
             drive_file_id=upload_res["drive_file_id"],
             web_view_link=upload_res["web_view_link"],
-            web_content_link=upload_res["web_content_link"]
-        )
-        db.add(db_doc)
+            web_content_link=upload_res["web_content_link"],
+        ))
         db.commit()
 
-    return {"status": "Thành công", "message": "Bài học/Bài tập đã được tạo!", "lesson_id": db_lesson.id}
+    return {
+        "status": "Thành công",
+        "message": ai_warning or "Bài học/Bài tập đã được tạo!",
+        "warning": bool(ai_warning),
+        "lesson_id": db_lesson.id,
+    }
 
+
+@app.post("/api/lessons/{lesson_id}/retry-extract")
+async def retry_extract_lesson_quiz(
+    lesson_id: int,
+    exercise_type: str = Form("mixed"),
+    _admin_id: int = Depends(get_admin_user),
+    db: Session = Depends(get_db)
+):
+    db_lesson = db.query(Lesson).filter(Lesson.id == lesson_id).first()
+    if not db_lesson or not db_lesson.document:
+        raise HTTPException(status_code=404, detail="Không tìm thấy file tài liệu gốc của bài này.")
+
+    service = _get_drive_service()
+    file_bytes = await asyncio.to_thread(
+        lambda: service.files().get_media(fileId=db_lesson.document.drive_file_id).execute()
+    )
+    extracted_text = _extract_text_from_bytes(file_bytes, db_lesson.document.file_name)
+    effective_ex_type = "thptqg" if (db_lesson.type == "thptqg" or db_lesson.keywords == "mock-test") else (exercise_type or "mixed")
+    parsed_items = await _parse_quiz_with_chunking(extracted_text, effective_ex_type)
+
+    old_items = json.loads(db_lesson.quiz_data or "[]")
+    old_audio = next((i.get("audio_url") for i in old_items if i.get("type") == "listening" and i.get("audio_url")), "")
+    if old_audio:
+        has_l = False
+        for item in parsed_items:
+            if item.get("type") == "listening":
+                item["audio_url"] = old_audio
+                has_l = True
+        if not has_l:
+            parsed_items.insert(0, {"type": "listening", "audio_url": old_audio, "transcript": "", "max_plays": 2})
+
+    db_lesson.quiz_data = json.dumps(parsed_items, ensure_ascii=False)
+    db_lesson.question_count = sum(1 for i in parsed_items if i.get("type") not in ("passage", "listening"))
+    if "AI đang quá tải" in (db_lesson.summary or ""):
+        db_lesson.summary = ""
+    db.commit()
+    return {"status": "ok", "quiz_data": db_lesson.quiz_data}
 
 @app.put("/api/lessons/{lesson_id}")
 async def update_lesson(

@@ -1093,7 +1093,6 @@ function onUploadTypeChange() {
         subGroup.style.display = "block";
         subSelect.innerHTML = `
             <option value="mock-test">🎓 Đề luyện thi THPTQG</option>
-            <option value="theory">📚 Chuyên đề Tổng ôn THPTQG</option>
         `;
     } else {
         subGroup.style.display = "none";
@@ -1101,9 +1100,15 @@ function onUploadTypeChange() {
     }
 
     const exSel = document.getElementById("upload-exercise-type");
+    const timeInput = document.getElementById("upload-time-limit");
+    if (timeInput) {
+        timeInput.value = (val === "thptqg") ? 50 : 15;
+    }
     if (exSel) {
-        if (subSelect.value === "language-reading") {
-            exSel.value = "reading";
+        if (val === "thptqg") {
+            exSel.value = "thptqg";
+        } else if (subSelect.value === "language-reading") {
+            exSel.value = "mixed";
         } else if (["reading", "speaking", "listening", "writing"].includes(subSelect.value)) {
             exSel.value = subSelect.value;
         } else {
@@ -1158,7 +1163,7 @@ function showUploadForm(event) {
 
             <div id="upload-sub-group">
                 <label class="custom-quiz-label" for="upload-sub-category">3. Phân mục / Kỹ năng *</label>
-                <select id="upload-sub-category" class="form-control" onchange="const exSel=document.getElementById('upload-exercise-type'); if(exSel){ exSel.value=['reading','speaking','listening','writing'].includes(this.value)?this.value:'mixed'; toggleListeningAudioUploadField(); }"></select>
+                <select id="upload-sub-category" class="form-control" onchange="const exSel=document.getElementById('upload-exercise-type'); const lType=document.getElementById('upload-lesson-type')?.value; if(exSel){ exSel.value=(lType==='thptqg')?'thptqg':(['reading','speaking','listening','writing'].includes(this.value)?this.value:'mixed'); toggleListeningAudioUploadField(); }"></select>
             </div>
         </div>
 
@@ -1167,7 +1172,8 @@ function showUploadForm(event) {
                 <div style="flex:2; min-width: 180px;">
                     <label class="custom-quiz-label">Cấu trúc đề trong file</label>
                     <select id="upload-exercise-type" class="form-control" onchange="toggleListeningAudioUploadField()">
-                        <option value="mixed">Trắc nghiệm tổng hợp (4 đáp án / True-False)</option>
+                        <option value="mixed">🧩 Đề tổng hợp (Trắc nghiệm + Đọc hiểu + Tự luận/Điền từ)</option>
+                        <option value="thptqg">🎓 Đề THPTQG tổng hợp (Đọc điền + Sắp xếp + Đọc hiểu 40 câu)</option>
                         <option value="listening">🎧 Listening (Bài nghe + Câu hỏi)</option>
                         <option value="speaking">🎙️ Speaking (Đề luyện nói / Đọc đoạn văn)</option>
                         <option value="reading">📖 Reading (Đoạn văn & Câu hỏi trắc nghiệm)</option>
@@ -1259,6 +1265,7 @@ async function showEditForm(lessonId) {
                             <button type="button" class="btn btn-sm" style="background:var(--warning-soft); color:var(--warning);" onclick="addQuizEditorItem('passage')">+ 📖 Đoạn văn</button>
                             <button type="button" class="btn btn-sm btn-primary" onclick="addQuizEditorItem('question')">+ 📝 Trắc nghiệm</button>
                             <button type="button" class="btn btn-sm" style="background:rgba(168, 85, 247, 0.2); color:#a855f7;" onclick="addQuizEditorItem('writing')">+ ✍️ Tự luận</button>
+                            <button type="button" class="btn btn-sm" style="background:var(--accent); color:#fff;" onclick="retryExtractLessonQuiz(${lesson.id})">🤖 AI bóc đề lại</button>
                         </div>
                     </div>
                     <div id="quiz-visual-editor-list"></div>
@@ -1332,32 +1339,111 @@ async function showEditForm(lessonId) {
     }
 }
 
+async function retryExtractLessonQuiz(lessonId) {
+    const token = getCleanToken();
+    const lessonType = document.getElementById("edit-lesson-type")?.value || "";
+    const kwVal = document.getElementById("edit-lesson-keywords")?.value || "mixed";
+    const exType = (lessonType === "thptqg" || kwVal === "mock-test")
+        ? "thptqg"
+        : (["listening", "speaking", "reading", "writing"].includes(kwVal) ? kwVal : "mixed");
+
+    const fd = new FormData();
+    fd.append("exercise_type", exType);
+
+    const listEl = document.getElementById("quiz-visual-editor-list");
+    if (listEl) {
+        listEl.innerHTML = `<div class="themed-panel-box" style="text-align:center;">🤖 AI đang chia cụm và bóc tách lại câu hỏi từ file gốc...</div>`;
+    }
+
+    try {
+        const res = await fetch(`${API_BASE}/api/lessons/${lessonId}/retry-extract`, {
+            method: "POST",
+            headers: { "Authorization": `Bearer ${token}` },
+            body: fd
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "Bóc đề thất bại");
+        editingQuizItems = JSON.parse(data.quiz_data || "[]");
+        renderQuizEditorList();
+    } catch (e) {
+        alert(`❌ ${e.message}`);
+        renderQuizEditorList();
+    }
+}
+
+
+
+async function uploadFileSmartToDrive(file, onProgressText) {
+    const token = getCleanToken();
+    const FOUR_MB_SAFE = 3.5 * 1024 * 1024;
+
+    // File nhỏ (< 3.5MB): đi qua endpoint chuẩn
+    if (file.size <= FOUR_MB_SAFE) {
+        const fd = new FormData();
+        fd.append("file", file);
+        const res = await fetch(`${API_BASE}/api/admin/upload-audio`, {
+            method: "POST",
+            headers: { "Authorization": `Bearer ${token}` },
+            body: fd
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "Upload thất bại");
+        return data;
+    }
+
+    // File lớn (>= 3.5MB, VD: 6MB - 25MB): xin phiên Resumable Upload và đẩy thẳng lên Google Drive
+    if (onProgressText) onProgressText("⏳ Đang khởi tạo luồng tải file lớn trực tiếp lên Drive...");
+    const sessionRes = await fetch(`${API_BASE}/api/admin/drive-upload-session`, {
+        method: "POST",
+        headers: {
+            "Content-Type": "application/json",
+            "Authorization": `Bearer ${token}`
+        },
+        body: JSON.stringify({
+            filename: file.name,
+            mime_type: file.type || "audio/mpeg",
+            file_size: file.size
+        })
+    });
+    const sessionData = await sessionRes.json();
+    if (!sessionRes.ok) throw new Error(sessionData.detail || "Không khởi tạo được phiên Drive");
+
+    if (onProgressText) onProgressText(`⏳ Đang đẩy ${file.name} (${(file.size / (1024 * 1024)).toFixed(2)} MB) lên Drive...`);
+    const putRes = await fetch(sessionData.upload_uri, {
+        method: "PUT",
+        headers: { "Content-Type": file.type || "audio/mpeg" },
+        body: file
+    });
+    if (!putRes.ok) throw new Error("Lỗi truyền file trực tiếp lên Google Drive");
+    const driveMeta = await putRes.json();
+
+    const finalRes = await fetch(`${API_BASE}/api/admin/drive-finalize/${driveMeta.id}`, {
+        method: "POST",
+        headers: { "Authorization": `Bearer ${token}` }
+    });
+    const finalData = await finalRes.json();
+    if (!finalRes.ok) throw new Error(finalData.detail || "Lỗi hoàn tất phân quyền file Drive");
+    return finalData;
+}
+
 async function uploadAudioForEditorItem(idx, fileInput) {
     const file = fileInput?.files?.[0];
     if (!file) return;
-    const token = getCleanToken();
-    const formData = new FormData();
-    formData.append("file", file);
 
     const statusEl = document.getElementById(`audio-upload-status-${idx}`);
     if (statusEl) statusEl.innerText = "⏳ Đang tải file âm thanh lên Drive...";
 
     try {
-        const res = await fetch(`${API_BASE}/api/admin/upload-audio`, {
-            method: "POST",
-            headers: { "Authorization": `Bearer ${token}` },
-            body: formData
+        const data = await uploadFileSmartToDrive(file, (msg) => {
+            if (statusEl) statusEl.innerText = msg;
         });
-        const data = await res.json();
-        if (res.ok && data.audio_url) {
+        if (data && data.audio_url) {
             editingQuizItems[idx].audio_url = data.audio_url;
             if (statusEl) statusEl.innerText = `✅ Đã tải lên: ${data.file_name}`;
             renderQuizEditorList();
-        } else {
-            if (statusEl) statusEl.innerText = `❌ Lỗi: ${data.detail || "Upload thất bại"}`;
         }
     } catch (e) {
-        if (statusEl) statusEl.innerText = "❌ Lỗi kết nối máy chủ.";
+        if (statusEl) statusEl.innerText = `❌ Lỗi: ${e.message || "Upload thất bại"}`;
     }
 }
 
@@ -1599,12 +1685,34 @@ async function submitSaveLesson(isEdit = false) {
         }
     }
 
-    if (file) formData.append("file", file);
-    if (!isEdit && audioFile) formData.append("audio_file", audioFile);
-
+    
     const btnId = isEdit ? "btnSubmitEdit" : "btnSubmitLesson";
     const btn = document.getElementById(btnId);
-    if (btn) { btn.disabled = true; btn.innerText = isEdit ? "Đang cập nhật..." : "Đang tải lên & xử lý..."; }
+
+    const isMainFileAudio = Boolean(
+        file && (file.type.startsWith("audio/") || /\.(mp3|wav|m4a|ogg)$/i.test(file.name))
+    );
+    const targetAudioFile = audioFile || (!isEdit && isMainFileAudio ? file : null);
+
+    if (file && !(!isEdit && isMainFileAudio)) {
+        formData.append("file", file);
+    }
+
+    if (!isEdit && targetAudioFile) {
+        if (btn) { btn.disabled = true; btn.innerText = "🎵 Đang tải file âm thanh lên Drive..."; }
+        try {
+            const audioRes = await uploadFileSmartToDrive(targetAudioFile, (msg) => {
+                showUploadFormMessage(msg, false);
+            });
+            formData.append("preuploaded_audio_url", audioRes.audio_url);
+        } catch (audioErr) {
+            showUploadFormMessage(`❌ Lỗi tải Audio: ${audioErr.message}`, true);
+            if (btn) { btn.disabled = false; btn.innerText = "🚀 Xác nhận lưu dữ liệu"; }
+            return;
+        }
+    }
+
+    if (btn) { btn.disabled = true; btn.innerText = isEdit ? "Đang cập nhật..." : "Đang lưu & bóc đề..."; }
 
     let url = isEdit ? `${API_BASE}/api/lessons/${document.getElementById("edit-lesson-id")?.value}` : `${API_BASE}/api/lessons`;
     let method = isEdit ? 'PUT' : 'POST';
@@ -1617,14 +1725,18 @@ async function submitSaveLesson(isEdit = false) {
         });
 
         if (response.ok) {
+            const resData = await response.json().catch(() => ({}));
             if (isEdit) {
                 alert("✅ Cập nhật dữ liệu thành công!");
                 await loadSidebarLessons(true);
                 switchLessonView(document.getElementById("edit-lesson-id")?.value);
             } else {
-                showUploadFormMessage("🎉 Lưu dữ liệu thành công!", false);
+                showUploadFormMessage(
+                    resData.warning ? `⚠️ ${resData.message}` : "🎉 Lưu dữ liệu thành công!",
+                    Boolean(resData.warning)
+                );
                 await loadSidebarLessons(true);
-                setTimeout(() => switchLessonView('all'), 1400);
+                setTimeout(() => switchLessonView(resData.lesson_id || 'all'), resData.warning ? 2400 : 1200);
             }
         } else {
             const errData = await response.json().catch(() => ({}));
@@ -3325,19 +3437,28 @@ window.submitExercise = async function () {
                 qDot?.classList.add("correct");
             }
         } else {
-            if (userAns && userAns.toLowerCase() === correctAns.toLowerCase()) {
+            const normUser = userAns.toLowerCase();
+            const normCorrect = correctAns.toLowerCase();
+            const userLetter = normUser.match(/^([a-d])[\.\)]\s*/)?.[1];
+            const correctLetter = normCorrect.match(/^([a-d])(?:[\.\)]\s*|$)/)?.[1];
+            const isMatch = Boolean(normUser) && (
+                normUser === normCorrect ||
+                (userLetter && correctLetter && normCorrect.length <= 2 && userLetter === correctLetter)
+            );
+
+            if (isMatch) {
                 correctCount++;
                 card.style.border = "2px solid var(--success)";
                 if (ansBox) {
                     ansBox.style.color = "var(--success)";
-                    ansBox.innerHTML = `<strong>✅ Chính xác!</strong><br><span style="color:var(--text-muted); font-size:0.85rem;">💡 ${escapeHtml(explanation)}</span>`;
+                    ansBox.innerHTML = `<strong>✅ Chính xác!</strong>${explanation ? `<br><span style="color:var(--text-muted); font-size:0.85rem;">💡 ${escapeHtml(explanation)}</span>` : ''}`;
                 }
                 qDot?.classList.add("correct");
             } else {
                 card.style.border = "2px solid var(--danger)";
                 if (ansBox) {
                     ansBox.style.color = "var(--danger)";
-                    ansBox.innerHTML = `<strong>❌ Sai! Đáp án đúng là: ${escapeHtml(correctAns)}</strong><br><span style="color:var(--text-muted); font-size:0.85rem;">💡 ${escapeHtml(explanation)}</span>`;
+                    ansBox.innerHTML = `<strong>❌ Sai! Đáp án đúng là: ${escapeHtml(correctAns)}</strong>${explanation ? `<br><span style="color:var(--text-muted); font-size:0.85rem;">💡 ${escapeHtml(explanation)}</span>` : ''}`;
                 }
                 qDot?.classList.add("wrong");
             }
