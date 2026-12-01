@@ -39,6 +39,13 @@ const THPTQG_SUBS = [
     { id: "mock-test", label: "Đề luyện thi THPTQG", icon: "🎓" }
 ];
 
+const TEST_SKILL_SUBS = [
+    { id: "listening", label: "Listening", icon: "🎧" },
+    { id: "language-reading", label: "Language & Reading", icon: "📖" },
+    { id: "writing", label: "Writing", icon: "✍️" },
+    { id: "speaking", label: "Speaking", icon: "🎙️" }
+];
+
 let cachedAllLessons = [];
 let activeTreeState = { section: null, gradeId: null, subId: null };
 let activeMediaRecorder = null;
@@ -699,7 +706,21 @@ function getLessonSection(lesson) {
     return "theory";
 }
 
+function getTestSkillSubCategory(lesson) {
+    const kw = String(lesson.keywords || "").toLowerCase().trim();
+    if (kw === "listening") return "listening";
+    if (kw === "writing") return "writing";
+    if (kw === "speaking") return "speaking";
+    if (["language-reading", "language & reading", "reading", "language", "vocab", "grammar"].includes(kw)) {
+        return "language-reading";
+    }
+    return "language-reading";
+}
+
 function getLessonSubCategory(lesson, section) {
+    if (section === "placement" || section === "assessment") {
+        return getTestSkillSubCategory(lesson);
+    }
     const kw = String(lesson.keywords || "").toLowerCase().trim();
     if (section === "theory") {
         return kw === "vocab" ? "vocab" : "grammar";
@@ -720,10 +741,10 @@ async function loadSidebarLessons(keepTreeState = false) {
         const matchedLessons = await response.json();
         cachedAllLessons = Array.isArray(matchedLessons) ? matchedLessons : [];
 
-        renderFlatGradeTree("placement", "dynamic-menu-placement", "🎯");
+        renderSkillTreeForTestSection("placement", "dynamic-menu-placement");
         renderNestedGradeTree("theory", "dynamic-menu-theory", THEORY_SUBS);
         renderNestedGradeTree("skills", "dynamic-menu-skills", SKILL_SUBS);
-        renderFlatGradeTree("assessment", "dynamic-menu-assessment", "🏆");
+        renderSkillTreeForTestSection("assessment", "dynamic-menu-assessment");
         renderThptqgTree("dynamic-menu-thptqg");
 
         if (keepTreeState && activeTreeState.section) {
@@ -733,6 +754,42 @@ async function loadSidebarLessons(keepTreeState = false) {
         console.error("Lỗi menu sidebar:", error);
     }
 }
+
+
+function renderSkillTreeForTestSection(section, containerId) {
+    const container = document.getElementById(containerId);
+    if (!container) return;
+
+    const sectionItems = cachedAllLessons.filter(l => getLessonSection(l) === section);
+
+    container.innerHTML = TEST_SKILL_SUBS.map(sub => {
+        const items = sectionItems.filter(l => getTestSkillSubCategory(l) === sub.id);
+        const leafHtml = items.length > 0
+            ? items.map(lesson => `
+                <li class="menu-item" data-id="${lesson.id}">
+                    <a href="#" onclick="switchLessonView(${lesson.id}); return false;">
+                        <span class="menu-icon">${sub.icon}</span>
+                        <span>${escapeHtml(lesson.title)} (${lesson.time_limit || 15}p)</span>
+                    </a>
+                </li>
+            `).join("")
+            : `<li class="menu-placeholder">Chưa có bài.</li>`;
+
+        return `
+            <li class="tree-folder-item" data-section="${section}" data-sub="${sub.id}">
+                <button type="button" class="tree-folder-btn" onclick="handleFolderClick('${section}', 'all-levels', '${sub.id}')">
+                    <span class="tree-folder-left"><span>${sub.icon}</span><span>${sub.label}</span></span>
+                    <span class="tree-folder-meta">
+                        <span class="tree-count-badge">${items.length}</span>
+                        <span class="tree-arrow">▶</span>
+                    </span>
+                </button>
+                <ul class="tree-sublist">${leafHtml}</ul>
+            </li>
+        `;
+    }).join("");
+}
+
 
 function renderFlatGradeTree(section, containerId, itemIcon) {
     const container = document.getElementById(containerId);
@@ -923,18 +980,21 @@ function renderCategoryViewport(section, gradeId, subId) {
     };
 
     const gradeObj = MOES_GRADES.find(g => g.id === gradeId) || { label: "Ôn THPTQG", icon: "🎓" };
-    const allSubs = [...THEORY_SUBS, ...SKILL_SUBS, ...THPTQG_SUBS];
+    const isTestSkillSection = (section === "placement" || section === "assessment");
+    const allSubs = [...THEORY_SUBS, ...SKILL_SUBS, ...THPTQG_SUBS, ...TEST_SKILL_SUBS];
     const subObj = allSubs.find(s => s.id === subId);
 
     const items = cachedAllLessons.filter(l => {
         if (getLessonSection(l) !== section) return false;
-        if (section !== "thptqg" && normalizeLessonCategory(l.level) !== gradeId) return false;
+        if (!isTestSkillSection && section !== "thptqg" && normalizeLessonCategory(l.level) !== gradeId) return false;
         if (subId && subId !== "all" && getLessonSubCategory(l, section) !== subId) return false;
         return true;
     });
 
     const isAdmin = isCurrentUserAdmin();
-    const headingText = subObj ? `${gradeObj.label} — ${subObj.icon} ${subObj.label}` : `${gradeObj.icon} ${gradeObj.label}`;
+    const headingText = isTestSkillSection && subObj
+        ? `${subObj.icon} ${subObj.label}`
+        : (subObj ? `${gradeObj.label} — ${subObj.icon} ${subObj.label}` : `${gradeObj.icon} ${gradeObj.label}`);
 
     const cardsHtml = items.length > 0
         ? `<div class="category-lessons-grid">
@@ -993,6 +1053,7 @@ function toggleListeningAudioUploadField() {
     }
 }
 
+
 function onUploadTypeChange() {
     const val = document.getElementById("upload-lesson-type")?.value || "theory";
     const gradeGroup = document.getElementById("upload-grade-group");
@@ -1000,12 +1061,21 @@ function onUploadTypeChange() {
     const subSelect = document.getElementById("upload-sub-category");
     const exBlock = document.getElementById("exercise-settings-block");
 
-    if (gradeGroup) gradeGroup.style.display = (val === "thptqg") ? "none" : "block";
+    const hideGrade = (val === "thptqg" || val === "placement" || val === "assessment");
+    if (gradeGroup) gradeGroup.style.display = hideGrade ? "none" : "block";
     if (exBlock) exBlock.style.display = isTestLessonType(val) ? "block" : "none";
 
     if (!subGroup || !subSelect) return;
 
-    if (val === "theory") {
+    if (val === "placement" || val === "assessment") {
+        subGroup.style.display = "block";
+        subSelect.innerHTML = `
+            <option value="listening">🎧 Listening</option>
+            <option value="language-reading">📖 Language & Reading</option>
+            <option value="writing">✍️ Writing</option>
+            <option value="speaking">🎙️ Speaking</option>
+        `;
+    } else if (val === "theory") {
         subGroup.style.display = "block";
         subSelect.innerHTML = `
             <option value="grammar">📐 Ngữ pháp</option>
@@ -1032,11 +1102,18 @@ function onUploadTypeChange() {
 
     const exSel = document.getElementById("upload-exercise-type");
     if (exSel) {
-        exSel.value = ["reading", "speaking", "listening", "writing"].includes(subSelect.value)
-            ? subSelect.value
-            : "mixed";
+        if (subSelect.value === "language-reading") {
+            exSel.value = "reading";
+        } else if (["reading", "speaking", "listening", "writing"].includes(subSelect.value)) {
+            exSel.value = subSelect.value;
+        } else {
+            exSel.value = "mixed";
+        }
     }
-    toggleListeningAudioUploadField();
+
+    if (typeof toggleListeningAudioUploadField === "function") {
+        toggleListeningAudioUploadField();
+    }
 }
 
 function showUploadForm(event) {
