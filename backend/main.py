@@ -1397,6 +1397,48 @@ def get_lesson_by_id(lesson_id: int, db: Session = Depends(get_db)):
         
     return result
 
+def _extract_runs_with_highlight(runs) -> str:
+    merged_segments = []
+    for run in runs:
+        txt = (run.text or "").replace("\xa0", " ")
+        if not txt:
+            continue
+
+        is_marked = False
+        try:
+            if run.font.highlight_color is not None:
+                is_marked = True
+        except ValueError:
+            pass
+
+        rPr = run._r.rPr
+        if rPr is not None and not is_marked:
+            xml_str = rPr.xml
+            if ('w:highlight' in xml_str and 'w:val="none"' not in xml_str) or (
+                'w:shd' in xml_str and 'w:fill="auto"' not in xml_str and 'w:fill="FFFFFF"' not in xml_str
+            ):
+                is_marked = True
+
+        try:
+            if not is_marked and run.font.color and run.font.color.rgb:
+                if str(run.font.color.rgb).upper() not in ("000000", "NONE"):
+                    is_marked = True
+        except Exception:
+            pass
+
+        if merged_segments and merged_segments[-1][0] == is_marked:
+            merged_segments[-1][1] += txt
+        else:
+            merged_segments.append([is_marked, txt])
+
+    line_parts = []
+    for is_marked, seg_txt in merged_segments:
+        if is_marked and seg_txt.strip():
+            line_parts.append(f" [[HIGHLIGHTED_ANSWER: {seg_txt.strip()}]] ")
+        else:
+            line_parts.append(seg_txt)
+
+    return "".join(line_parts).strip()
 
 
 def _extract_text_from_bytes(file_bytes: bytes, filename: str) -> str:
@@ -1405,44 +1447,28 @@ def _extract_text_from_bytes(file_bytes: bytes, filename: str) -> str:
     if ext == ".pdf":
         pdf_reader = PyPDF2.PdfReader(io.BytesIO(file_bytes))
         for page in pdf_reader.pages:
-            extracted_text += (page.extract_text() or "") + "\n"
+            extracted_text += (page.extract_text() or "").replace("\xa0", " ") + "\n"
     elif ext == ".docx":
+        from docx.table import Table
+        from docx.text.paragraph import Paragraph
+
         doc = docx.Document(io.BytesIO(file_bytes))
-        for para in doc.paragraphs:
-            line_parts = []
-            for run in para.runs:
-                txt = run.text or ""
-                if not txt:
-                    continue
-                is_marked = False
-                try:
-                    if run.font.highlight_color is not None:
-                        is_marked = True
-                except ValueError:
-                    pass
-                rPr = run._r.rPr
-                if rPr is not None and not is_marked:
-                    xml_str = rPr.xml
-                    if ('w:highlight' in xml_str and 'w:val="none"' not in xml_str) or (
-                        'w:shd' in xml_str and 'w:fill="auto"' not in xml_str and 'w:fill="FFFFFF"' not in xml_str
-                    ):
-                        is_marked = True
-                try:
-                    if not is_marked and run.font.color and run.font.color.rgb:
-                        if str(run.font.color.rgb).upper() not in ("000000", "NONE"):
-                            is_marked = True
-                except Exception:
-                    pass
-                if is_marked and txt.strip():
-                    line_parts.append(f" [[HIGHLIGHTED_ANSWER: {txt.strip()}]] ")
-                else:
-                    line_parts.append(txt)
-            full_line = "".join(line_parts).strip()
-            if full_line:
-                extracted_text += full_line + "\n"
-        for table in doc.tables:
-            for row in table.rows:
-                extracted_text += " | ".join(cell.text.strip() for cell in row.cells) + "\n"
+        for child in doc.element.body.iterchildren():
+            if child.tag.endswith("p"):
+                para = Paragraph(child, doc)
+                full_line = _extract_runs_with_highlight(para.runs)
+                if full_line:
+                    extracted_text += full_line + "\n"
+            elif child.tag.endswith("tbl"):
+                table = Table(child, doc)
+                for row in table.rows:
+                    row_cells = []
+                    for cell in row.cells:
+                        cell_lines = [_extract_runs_with_highlight(p.runs) for p in cell.paragraphs]
+                        cell_txt = " ".join(ln for ln in cell_lines if ln).strip()
+                        row_cells.append(cell_txt)
+                    if any(row_cells):
+                        extracted_text += " | ".join(row_cells) + "\n"
     else:
         raise HTTPException(
             status_code=400,
@@ -1497,10 +1523,87 @@ def _split_blocks_into_chunks(body_text: str, max_chars: int = 8500) -> list[str
     return chunks or [capped_text]
 
 
+def _find_true_option_a_split(block: str):
+    """Tìm vị trí bắt đầu phương án A. thật sự (có B. theo sau), bỏ qua A. giả nằm trong đề bài."""
+    candidates = list(
+        re.finditer(r'(?:^|\n|\t|\||(?<!ANSWER:)\s+)(?=(?:\[\[HIGHLIGHTED_ANSWER:\s*)?A[\.\)]\s*)', block)
+    )
+    valid = [
+        m for m in candidates
+        if re.search(r'(?:^|\n|\t|\||(?<!ANSWER:)\s+)(?:\[\[HIGHLIGHTED_ANSWER:\s*)?B[\.\)]\s*', block[m.end():])
+    ]
+    if not valid:
+        return None
+    chosen = valid[-1]
+    return block[:chosen.start()], block[chosen.start():]
+
+
+def _parse_single_question_block(q_num: int, raw_block: str, answer_map: dict[int, str]) -> list[dict]:
+    results = []
+    pending = [(q_num, raw_block)]
+
+    while pending:
+        curr_num, block = pending.pop(0)
+        split_res = _find_true_option_a_split(block)
+        if not split_res:
+            continue
+
+        stem_raw, opts_raw = split_res
+        q_stem = re.sub(r'\[\[HIGHLIGHTED_ANSWER:\s*(.*?)\s*\]\]', r'\1', stem_raw).strip()
+        q_stem = q_stem.replace("[[HIGHLIGHTED_ANSWER:", "").replace("]]", "").strip()
+
+        raw_opts = re.split(
+            r'(?:^|\n|\t|\||(?<!ANSWER:)\s+)(?=(?:\[\[HIGHLIGHTED_ANSWER:\s*)?[B-D][\.\)]\s*)',
+            opts_raw.strip(),
+        )
+        clean_opts = []
+        correct_ans = ""
+
+        for ro in raw_opts:
+            ro = ro.strip()
+            if not ro:
+                continue
+            is_highlighted = "[[HIGHLIGHTED_ANSWER:" in ro
+            clean_opt = re.sub(r'\[\[HIGHLIGHTED_ANSWER:\s*(.*?)\s*\]\]', r'\1', ro).strip()
+            clean_opt = clean_opt.replace("[[HIGHLIGHTED_ANSWER:", "").replace("]]", "").strip()
+            if re.match(r'^[A-D][\.\)]\s*', clean_opt):
+                clean_opt = re.sub(r'^([A-D])[\.\)]\s*', r'\1. ', clean_opt)
+                clean_opts.append(clean_opt)
+                if is_highlighted:
+                    correct_ans = clean_opt
+
+        if len(clean_opts) < 2:
+            continue
+
+        # Tách tiếp nếu có 1 câu hỏi mất số thứ tự dính ở dòng dưới đáp án D
+        last_opt = clean_opts[-1]
+        if "\n" in last_opt:
+            first_line, rest_lines = last_opt.split("\n", 1)
+            if _find_true_option_a_split(rest_lines):
+                clean_opts[-1] = first_line.strip()
+                if correct_ans == last_opt:
+                    correct_ans = clean_opts[-1]
+                pending.insert(0, (curr_num + 1, rest_lines.strip()))
+
+        if not correct_ans and curr_num in answer_map:
+            target_letter = answer_map[curr_num]
+            correct_ans = next(
+                (o for o in clean_opts if re.match(rf'^{target_letter}[\.\)]\s*', o, flags=re.I)),
+                "",
+            )
+
+        results.append({
+            "type": "question",
+            "question": f"Question {curr_num}: {q_stem}" if q_stem else f"Question {curr_num}",
+            "options": clean_opts,
+            "correct_answer": correct_ans or clean_opts[0],
+            "explanation": "",
+        })
+
+    return results
+
+
 def _fast_regex_parse_quiz(extracted_text: str) -> list:
-    """
-    Bóc đề trắc nghiệm & đề THPTQG tổng hợp (40 câu + bài đọc/đục lỗ/sắp xếp) trong ~0.05s.
-    """
     body_text, key_text = _split_exam_body_and_key(extracted_text)
     answer_map = _extract_answer_key_map(key_text)
 
@@ -1511,10 +1614,11 @@ def _fast_regex_parse_quiz(extracted_text: str) -> list:
     )
 
     items = []
-    q_pattern = re.compile(
-        r'(?:^|\n)\s*(?:(?:Question|Câu)\s*)?(\d{1,2})\s*[\.\:\)]\s*(.*?)(?=(?:\n\s*(?:(?:Question|Câu)\s*)?\d{1,2}\s*[\.\:\)]|\Z))',
-        flags=re.S | re.I,
+    q_header = (
+        r'(?:(?:^|\n|\||\s+)(?:\[\[HIGHLIGHTED_ANSWER:\s*)?(?:Question|Câu)\s*(\d{1,2})\s*(?:\]\])?(?:\s*[\.\:\)]|\s+(?=[A-Z0-9"\'\(\[]))'
+        r'|(?:^|\n)\s*(?:\[\[HIGHLIGHTED_ANSWER:\s*)?(\d{1,2})\s*(?:\]\])?\s*[\.\:\)])'
     )
+    q_pattern = re.compile(rf'{q_header}(.*?)(?=(?:{q_header}|\Z))', flags=re.S | re.I)
 
     for sec in sections:
         sec = sec.strip()
@@ -1526,6 +1630,19 @@ def _fast_regex_parse_quiz(extracted_text: str) -> list:
             continue
 
         intro_text = sec[:q_matches[0].start()].strip()
+        first_q_num = int(q_matches[0].group(1) or q_matches[0].group(2))
+
+        # Khôi phục câu hỏi đầu tiên của nhóm nếu bị mất nhãn "Question X:" do Word auto-numbering
+        unnumbered_q_block = ""
+        split_intro = _find_true_option_a_split(intro_text)
+        if split_intro and first_q_num > 1:
+            before_a, tail_opts = split_intro
+            before_a = before_a.rstrip()
+            if "\n" in before_a:
+                passage_part, stem_part = before_a.rsplit("\n", 1)
+                intro_text = passage_part.strip()
+                unnumbered_q_block = f"{stem_part.strip()}\n{tail_opts.strip()}"
+
         intro_lines = [ln.strip() for ln in intro_text.splitlines() if ln.strip()]
         if intro_lines and re.match(r'^Mark the letter\b', intro_lines[0], flags=re.I):
             intro_body = "\n".join(intro_lines[1:]).strip()
@@ -1534,62 +1651,18 @@ def _fast_regex_parse_quiz(extracted_text: str) -> list:
 
         if len(intro_body) >= 140:
             clean_passage = re.sub(r'\[\[HIGHLIGHTED_ANSWER:\s*(.*?)\s*\]\]', r'\1', intro_body)
+            clean_passage = clean_passage.replace("[[HIGHLIGHTED_ANSWER:", "").replace("]]", "").strip()
             items.append({"type": "passage", "content": clean_passage})
 
+        if unnumbered_q_block:
+            items.extend(_parse_single_question_block(first_q_num - 1, unnumbered_q_block, answer_map))
+
         for m in q_matches:
-            q_num = int(m.group(1))
-            raw_block = m.group(2).strip()
-
-            # Tách thân câu hỏi và cụm phương án A, B, C, D (hỗ trợ cả dòng dọc lẫn dòng ngang)
-            opt_split = re.split(
-                r'(?:^|\n|\t|\s+)(?=(?:\[\[HIGHLIGHTED_ANSWER:\s*)?A[\.\)]\s+)',
-                raw_block,
-                maxsplit=1,
-            )
-            if len(opt_split) < 2:
-                continue
-
-            q_stem = re.sub(r'\[\[HIGHLIGHTED_ANSWER:\s*(.*?)\s*\]\]', r'\1', opt_split[0]).strip()
-            opts_raw = opt_split[1].strip()
-
-            raw_opts = re.split(
-                r'(?:^|\n|\t|\s+)(?=(?:\[\[HIGHLIGHTED_ANSWER:\s*)?[B-D][\.\)]\s+)',
-                opts_raw,
-            )
-            clean_opts = []
-            correct_ans = ""
-
-            for ro in raw_opts:
-                ro = ro.strip()
-                if not ro:
-                    continue
-                is_highlighted = "[[HIGHLIGHTED_ANSWER:" in ro
-                clean_opt = re.sub(r'\[\[HIGHLIGHTED_ANSWER:\s*(.*?)\s*\]\]', r'\1', ro).strip()
-                if re.match(r'^[A-D][\.\)]\s+', clean_opt):
-                    clean_opts.append(clean_opt)
-                    if is_highlighted:
-                        correct_ans = clean_opt
-
-            if len(clean_opts) < 2:
-                continue
-
-            if not correct_ans and q_num in answer_map:
-                target_letter = answer_map[q_num]
-                correct_ans = next(
-                    (o for o in clean_opts if re.match(rf'^{target_letter}[\.\)]\s*', o, flags=re.I)),
-                    "",
-                )
-
-            items.append({
-                "type": "question",
-                "question": f"Question {q_num}: {q_stem}" if q_stem else f"Question {q_num}",
-                "options": clean_opts,
-                "correct_answer": correct_ans or clean_opts[0],
-                "explanation": "",
-            })
+            q_num = int(m.group(1) or m.group(2))
+            raw_block = m.group(3).strip()
+            items.extend(_parse_single_question_block(q_num, raw_block, answer_map))
 
     return items
-
 
 async def _parse_quiz_with_chunking(extracted_text: str, exercise_type: str) -> list:
     # 1. Ưu tiên bóc siêu tốc bằng Regex cho đề trắc nghiệm / đọc hiểu / THPTQG chuẩn
