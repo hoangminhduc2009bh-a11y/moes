@@ -1445,7 +1445,7 @@ def _extract_runs_with_highlight(runs) -> str:
             line_parts.append(seg_txt)
             continue
 
-        formatted = f"[[U]]{core}[[/U]]" if is_underlined else core
+        formatted = f"<u>{core}</u>" if is_underlined else core
         if is_marked:
             formatted = f"[[HIGHLIGHTED_ANSWER: {formatted}]]"
 

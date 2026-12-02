@@ -107,10 +107,9 @@ function escapeHtml(str) {
 
 function formatExamRichText(str) {
     if (!str) return "";
-    return escapeHtml(str).replace(
-        /\[\[U\]\](.*?)\[\[\/U\]\]/g,
-        '<u style="text-decoration-thickness: 2px; text-underline-offset: 3px; font-weight: 700;">$1</u>'
-    );
+    return escapeHtml(str)
+        .replace(/&lt;u&gt;(.*?)&lt;\/u&gt;/gi, '<u style="text-decoration-thickness: 2px; text-underline-offset: 3px; font-weight: 700;">$1</u>')
+        .replace(/\[\[U\]\](.*?)\[\[\/U\]\]/g, '<u style="text-decoration-thickness: 2px; text-underline-offset: 3px; font-weight: 700;">$1</u>');
 }
 
 //! ==========================================
