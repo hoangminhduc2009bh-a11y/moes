@@ -1523,6 +1523,75 @@ def _split_blocks_into_chunks(body_text: str, max_chars: int = 8500) -> list[str
     return chunks or [capped_text]
 
 
+
+def _extract_key_explanations_map(key_text: str) -> dict[int, str]:
+    """Tách lời giải chi tiết có sẵn ở cuối file (nếu file có mục KEY CHI TIẾT / HƯỚNG DẪN GIẢI)."""
+    if not key_text:
+        return {}
+    exp_map = {}
+    blocks = re.split(r'(?=(?:^|\n)\s*(?:Question|Câu)\s*\d{1,2}\s*[\.\:\)])', key_text, flags=re.I)
+    for b in blocks:
+        m_num = re.match(r'^\s*(?:Question|Câu)\s*(\d{1,2})\s*[\.\:\)]\s*(.*)', b.strip(), flags=re.S | re.I)
+        if not m_num:
+            continue
+        q_num = int(m_num.group(1))
+        rest = m_num.group(2).strip()
+        m_exp = re.search(
+            r'(?:Giải\s*thích|Hướng\s*dẫn|Dịch|Tạm\s*dịch|Note)\s*[:\-]\s*(.+)',
+            rest,
+            flags=re.S | re.I,
+        )
+        if m_exp:
+            exp_text = re.sub(r'\s+', ' ', m_exp.group(1)).strip()
+            exp_map[q_num] = exp_text[:320]
+    return exp_map
+
+
+async def _enrich_explanations_with_ai(items: list) -> list:
+    """Tạo giải thích ngắn gọn bằng tiếng Việt theo lô 15 câu/lần (không làm lỗi lưu bài nếu AI bận)."""
+    targets = []
+    for idx, item in enumerate(items):
+        if item.get("type") in ("question", "writing") and not (item.get("explanation") or "").strip():
+            targets.append({
+                "idx": idx,
+                "q": (item.get("question") or "")[:380],
+                "opts": item.get("options") or [],
+                "ans": item.get("correct_answer") or "",
+            })
+
+    if not targets:
+        return items
+
+    batches = [targets[i:i + 15] for i in range(0, len(targets), 15)]
+    semaphore = asyncio.Semaphore(3)
+
+    async def explain_batch(batch: list):
+        async with semaphore:
+            prompt = (
+                "Viết giải thích đáp án tiếng Anh ngắn gọn (1 câu dưới 22 từ bằng tiếng Việt, nêu rõ quy tắc ngữ pháp/từ vựng/vị trí thông tin) "
+                "cho danh sách câu hỏi sau. Trả về JSON Array sạch dạng [{\"idx\": 0, \"explanation\": \"...\"}]:\n"
+                + json.dumps(batch, ensure_ascii=False)
+            )
+            payload_body = {
+                "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+                "generationConfig": {
+                    "response_mime_type": "application/json",
+                    "thinkingConfig": {"thinkingBudget": 0},
+                },
+            }
+            raw = await call_gemini_api(payload_body, timeout=22.0)
+            s, e = raw.find("["), raw.rfind("]")
+            parsed = json.loads(raw[s:e + 1] if (s != -1 and e != -1) else raw)
+            for entry in parsed:
+                t_idx = entry.get("idx")
+                exp = (entry.get("explanation") or "").strip()
+                if isinstance(t_idx, int) and 0 <= t_idx < len(items) and exp:
+                    items[t_idx]["explanation"] = exp
+
+    await asyncio.gather(*(explain_batch(b) for b in batches), return_exceptions=True)
+    return items
+
+
 def _find_true_option_a_split(block: str):
     """Tìm vị trí bắt đầu phương án A. thật sự (có B. theo sau), bỏ qua A. giả nằm trong đề bài."""
     candidates = list(
@@ -1538,16 +1607,50 @@ def _find_true_option_a_split(block: str):
     return block[:chosen.start()], block[chosen.start():]
 
 
-def _parse_single_question_block(q_num: int, raw_block: str, answer_map: dict[int, str]) -> list[dict]:
+def _parse_single_question_block(
+    q_num: int,
+    raw_block: str,
+    answer_map: dict[int, str],
+    exp_map: Optional[dict[int, str]] = None,
+) -> list[dict]:
+    exp_map = exp_map or {}
     results = []
     pending = [(q_num, raw_block)]
 
     while pending:
         curr_num, block = pending.pop(0)
         split_res = _find_true_option_a_split(block)
+
+        # Trường hợp 1: Câu không có cụm phương án A. B. C. D. tách rời ở cuối
         if not split_res:
+            clean_block = re.sub(r'\[\[HIGHLIGHTED_ANSWER:\s*(.*?)\s*\]\]', r'\1', block)
+            clean_block = clean_block.replace("[[HIGHLIGHTED_ANSWER:", "").replace("]]", "").strip()
+            if not clean_block:
+                continue
+
+            # 1a. Dạng tìm lỗi sai có (A), (B), (C), (D) ngay trong câu
+            if re.search(r'\(A\).*\(B\).*\(C\).*\(D\)', clean_block, flags=re.S):
+                hl_match = re.search(r'\[\[HIGHLIGHTED_ANSWER:\s*\(?([A-D])\)?[^\]]*\]\]', block, flags=re.I)
+                letter = (hl_match.group(1).upper() if hl_match else "") or answer_map.get(curr_num, "A")
+                results.append({
+                    "type": "question",
+                    "question": f"Question {curr_num}: {clean_block}",
+                    "options": ["A", "B", "C", "D"],
+                    "correct_answer": letter,
+                    "explanation": exp_map.get(curr_num, ""),
+                })
+                continue
+
+            # 1b. Dạng tự luận / viết lại câu / điền từ không có lựa chọn A/B/C/D
+            results.append({
+                "type": "writing",
+                "question": f"Question {curr_num}: {clean_block}",
+                "correct_answer": "",
+                "explanation": exp_map.get(curr_num, ""),
+            })
             continue
 
+        # Trường hợp 2: Câu trắc nghiệm A, B, C, D chuẩn
         stem_raw, opts_raw = split_res
         q_stem = re.sub(r'\[\[HIGHLIGHTED_ANSWER:\s*(.*?)\s*\]\]', r'\1', stem_raw).strip()
         q_stem = q_stem.replace("[[HIGHLIGHTED_ANSWER:", "").replace("]]", "").strip()
@@ -1597,7 +1700,7 @@ def _parse_single_question_block(q_num: int, raw_block: str, answer_map: dict[in
             "question": f"Question {curr_num}: {q_stem}" if q_stem else f"Question {curr_num}",
             "options": clean_opts,
             "correct_answer": correct_ans or clean_opts[0],
-            "explanation": "",
+            "explanation": exp_map.get(curr_num, ""),
         })
 
     return results
@@ -1606,9 +1709,10 @@ def _parse_single_question_block(q_num: int, raw_block: str, answer_map: dict[in
 def _fast_regex_parse_quiz(extracted_text: str) -> list:
     body_text, key_text = _split_exam_body_and_key(extracted_text)
     answer_map = _extract_answer_key_map(key_text)
+    exp_map = _extract_key_explanations_map(key_text)
 
     sections = re.split(
-        r'(?=(?:^|\n)\s*(?:Read the following|Mark the letter|PART\s+\d+|Part\s+\d+))',
+        r'(?=(?:^|\n)\s*(?:Read the following|Mark the letter|SECTION\s+[A-Z0-9]+|PART\s+[IVX0-9]+|Part\s+[IVX0-9]+))',
         body_text,
         flags=re.I,
     )
@@ -1655,16 +1759,99 @@ def _fast_regex_parse_quiz(extracted_text: str) -> list:
             items.append({"type": "passage", "content": clean_passage})
 
         if unnumbered_q_block:
-            items.extend(_parse_single_question_block(first_q_num - 1, unnumbered_q_block, answer_map))
+            items.extend(_parse_single_question_block(first_q_num - 1, unnumbered_q_block, answer_map, exp_map))
 
         for m in q_matches:
             q_num = int(m.group(1) or m.group(2))
             raw_block = m.group(3).strip()
-            items.extend(_parse_single_question_block(q_num, raw_block, answer_map))
+            items.extend(_parse_single_question_block(q_num, raw_block, answer_map, exp_map))
 
     return items
 
+
 async def _parse_quiz_with_chunking(extracted_text: str, exercise_type: str) -> list:
+    # 1. Bóc siêu tốc bằng Regex + kiểm tra tính liên tục của số thứ tự câu hỏi
+    if exercise_type in ("mixed", "reading", "thptqg"):
+        fast_items = _fast_regex_parse_quiz(extracted_text)
+        q_items = [i for i in fast_items if i.get("type") in ("question", "writing")]
+        q_nums = [int(m.group(1)) for i in q_items if (m := re.search(r'(\d+)', i.get("question", "")))]
+        is_contiguous = bool(q_nums) and (len(set(q_nums)) == (max(q_nums) - min(q_nums) + 1))
+        if len(q_items) >= 5 and is_contiguous:
+            return await _enrich_explanations_with_ai(fast_items)
+
+    # 2. Fallback sang AI chia cụm song song nếu phát hiện thiếu câu hoặc định dạng đặc thù
+    body_text, key_text = _split_exam_body_and_key(extracted_text)
+    answer_map = _extract_answer_key_map(key_text)
+    exp_map = _extract_key_explanations_map(key_text)
+    chunks = _split_blocks_into_chunks(body_text, max_chars=8500)
+    semaphore = asyncio.Semaphore(4)
+
+    base_rules = """
+    QUY TẮC BẮT BUỘC:
+    1. Trích xuất NGUYÊN VĂN đoạn văn/quảng cáo/tờ rơi/đục lỗ, câu hỏi và lựa chọn (A/B/C/D). Không bỏ sót bất kỳ câu nào.
+    2. Nếu có thẻ `[[HIGHLIGHTED_ANSWER: ...]]`, đó chắc chắn là đáp án đúng (xóa thẻ này khi xuất JSON).
+    3. Với câu trắc nghiệm, "correct_answer" khớp chính xác 1 phần tử trong "options" (VD: "A. ...").
+    4. Với câu tự luận / viết lại câu / điền từ không có lựa chọn A/B/C/D, dùng `"type": "writing"`.
+    5. Trường `"explanation"` viết 1 câu giải thích ngắn gọn (dưới 22 từ) bằng tiếng Việt. Chỉ trả về JSON Array hợp lệ.
+    """
+
+    schema_map = {
+        "thptqg": '[{"type":"passage","content":"..."},{"type":"question","question":"Question 1: ...","options":["A. ...","B. ...","C. ...","D. ..."],"correct_answer":"A. ...","explanation":"Giải thích ngắn gọn tiếng Việt"}]',
+        "mixed": '[{"type":"passage","content":"..."},{"type":"question","question":"...","options":["A. ...","B. ...","C. ...","D. ..."],"correct_answer":"A. ...","explanation":"Giải thích tiếng Việt"},{"type":"writing","question":"...","correct_answer":"...","explanation":"Giải thích tiếng Việt"}]',
+        "listening": '[{"type":"listening","audio_url":"","transcript":"","max_plays":2},{"type":"passage","content":"..."},{"type":"question","question":"...","options":["A. True","B. False"],"correct_answer":"A. True","explanation":"..."},{"type":"writing","question":"...","correct_answer":"...","explanation":"..."}]',
+        "speaking": '[{"type":"speaking","mode":"qa","prompt":"...","sample_answer":"...","explanation":"..."}]',
+        "reading": '[{"type":"passage","content":"..."},{"type":"question","question":"...","options":["A. ...","B. ...","C. ...","D. ..."],"correct_answer":"...","explanation":"..."}]',
+        "writing": '[{"type":"writing","question":"...","correct_answer":"...","explanation":"..."}]',
+    }
+    schema_hint = schema_map.get(exercise_type, schema_map["mixed"])
+
+    async def parse_one_chunk(chunk_text: str) -> list:
+        async with semaphore:
+            prompt = f"{base_rules}\nĐịnh dạng JSON mẫu:\n{schema_hint}\n\nNội dung cụm:\n{chunk_text}"
+            payload_body = {
+                "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+                "generationConfig": {
+                    "response_mime_type": "application/json",
+                    "thinkingConfig": {"thinkingBudget": 0},
+                },
+            }
+            raw_json = await call_gemini_api(payload_body, timeout=25.0)
+            start_arr = raw_json.find("[")
+            end_arr = raw_json.rfind("]")
+            clean_json = raw_json[start_arr:end_arr + 1] if (start_arr != -1 and end_arr != -1) else raw_json
+            return json.loads(clean_json)
+
+    chunk_results = await asyncio.gather(*(parse_one_chunk(c) for c in chunks))
+    merged = []
+    seen_questions = set()
+
+    for idx, items in enumerate(chunk_results):
+        for item in items:
+            if idx > 0 and item.get("type") == "listening":
+                continue
+            if item.get("type") in ("question", "writing"):
+                q_text = (item.get("question") or "").strip()
+                q_sig = re.sub(r'\s+', ' ', q_text.lower())[:90]
+                if q_sig and q_sig in seen_questions:
+                    continue
+                seen_questions.add(q_sig)
+
+                num_match = re.search(r'(?:Question|Câu)?\s*(\d{1,2})\b', q_text, flags=re.I)
+                if num_match:
+                    q_n = int(num_match.group(1))
+                    if q_n in answer_map and isinstance(item.get("options"), list):
+                        letter = answer_map[q_n]
+                        matched_opt = next(
+                            (o for o in item["options"] if re.match(rf'^{letter}[\.\)]\s*', str(o).strip(), flags=re.I)),
+                            None,
+                        )
+                        if matched_opt:
+                            item["correct_answer"] = matched_opt
+                    if not (item.get("explanation") or "").strip() and q_n in exp_map:
+                        item["explanation"] = exp_map[q_n]
+
+            merged.append(item)
+    return await _enrich_explanations_with_ai(merged)
     # 1. Ưu tiên bóc siêu tốc bằng Regex cho đề trắc nghiệm / đọc hiểu / THPTQG chuẩn
     if exercise_type in ("mixed", "reading", "thptqg"):
         fast_items = _fast_regex_parse_quiz(extracted_text)
