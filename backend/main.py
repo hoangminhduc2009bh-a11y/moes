@@ -1437,36 +1437,35 @@ def _extract_runs_with_highlight(runs) -> str:
 
     line_parts = []
     for (is_marked, is_underlined), seg_txt in merged_segments:
-        formatted = seg_txt
-        if is_underlined and seg_txt.strip():
-            lead = seg_txt[:len(seg_txt) - len(seg_txt.lstrip())]
-            trail = seg_txt[len(seg_txt.rstrip()):]
-            core = seg_txt.strip()
-            formatted = f"{lead}[[U]]{core}[[/U]]{trail}"
+        lead = seg_txt[:len(seg_txt) - len(seg_txt.lstrip())]
+        trail = seg_txt[len(seg_txt.rstrip()):]
+        core = seg_txt.strip()
 
-        if is_marked and formatted.strip():
-            line_parts.append(f" [[HIGHLIGHTED_ANSWER: {formatted.strip()}]] ")
-        else:
-            line_parts.append(formatted)
+        if not core:
+            line_parts.append(seg_txt)
+            continue
+
+        formatted = f"[[U]]{core}[[/U]]" if is_underlined else core
+        if is_marked:
+            formatted = f"[[HIGHLIGHTED_ANSWER: {formatted}]]"
+
+        line_parts.append(f"{lead}{formatted}{trail}")
 
     line = "".join(line_parts).strip()
 
-    # Gộp chữ cái A/B/C/D vào trong thẻ HIGHLIGHTED_ANSWER nếu chỉ bôi màu từ dấu chấm
+    # Gộp chữ cái A/B/C/D vào trong thẻ nếu chỉ bôi màu từ dấu chấm (VD: "B [[HIGHLIGHTED_ANSWER: . official]]")
     line = re.sub(
         r'(?:^|(?<=[\s\|]))([A-D])\s*\[\[HIGHLIGHTED_ANSWER:\s*(.*?)\s*\]\]',
-        r' [[HIGHLIGHTED_ANSWER: \1\2]] ',
+        r'[[HIGHLIGHTED_ANSWER: \1\2]]',
         line,
     )
-    # Gộp phần nội dung phía sau nếu chỉ bôi màu chữ cái "C."
+    # Gộp phần nội dung phía sau nếu chỉ bôi màu chữ cái "C." (VD: "[[HIGHLIGHTED_ANSWER: C.]] to join")
     line = re.sub(
-        r'\[\[HIGHLIGHTED_ANSWER:\s*([A-D]\s*[\.\)]?)\s*\]\]\s*([^\n\|]+?)(?=(?:\s+[A-D]\s*[\.\)]|\s*\[\[HIGHLIGHTED_ANSWER:|\n|\||$))',
-        r' [[HIGHLIGHTED_ANSWER: \1 \2]] ',
+        r'\[\[HIGHLIGHTED_ANSWER:\s*([A-D]\s*[\.\)]?)\s*\]\](\s+[^\n\t\|]+?)(?=(?:\s+[A-D]\s*[\.\)]|\s*\[\[HIGHLIGHTED_ANSWER:|\n|\t|\||$))',
+        lambda m: f"[[HIGHLIGHTED_ANSWER: {m.group(1)} {m.group(2).strip()}]]",
         line,
     )
-    # Không làm tách rời 1 từ nếu chỉ bôi màu một nửa từ
-    line = re.sub(r'(\w)\s*\[\[HIGHLIGHTED_ANSWER:\s*(\w)', r'\1[[HIGHLIGHTED_ANSWER: \2', line)
-    line = re.sub(r'(\w)\s*\]\]\s*(\w)', r'\1]]\2', line)
-    # Chuẩn hóa "A . useful" -> "A. useful"
+    # Chuẩn hóa khoảng trắng thừa trước dấu chấm phương án: "A . useful" -> "A. useful"
     line = re.sub(r'(?:^|(?<=[\s\|]))([A-D])\s+([\.\)])\s*', r'\1\2 ', line)
     return line.strip()
 
