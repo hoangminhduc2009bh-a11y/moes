@@ -105,6 +105,14 @@ function escapeHtml(str) {
         .replace(/'/g, "&#039;");
 }
 
+function formatExamRichText(str) {
+    if (!str) return "";
+    return escapeHtml(str).replace(
+        /\[\[U\]\](.*?)\[\[\/U\]\]/g,
+        '<u style="text-decoration-thickness: 2px; text-underline-offset: 3px; font-weight: 700;">$1</u>'
+    );
+}
+
 //! ==========================================
 //! CHẾ ĐỘ SÁNG / TỐI (LIGHT & DARK THEME)
 //! ==========================================
@@ -3259,10 +3267,14 @@ function renderSavedExercise(lesson, viewport, isAdmin = false) {
         card.className = "quiz-card";
 
         if (q.type === 'passage') {
-            const isPartInstruction = /^part\s+/i.test((q.content || "").trim()) || quizList.some(item => item.type === 'listening');
-            const blockLabel = isPartInstruction ? "📌 Hướng dẫn phần làm bài" : "📖 Đoạn văn đọc hiểu";
+            const rawContent = (q.content || "").trim();
+            const isPartInstruction = /^(?:part\s+|section\s+|mark the letter\b)/i.test(rawContent) || quizList.some(item => item.type === 'listening');
+            const isClozeText = /\(\d+\)|\[\d+\]|_{3,}/.test(rawContent);
+            const blockLabel = isPartInstruction
+                ? "📌 Yêu cầu / Hướng dẫn phần làm bài"
+                : (isClozeText ? "📝 Ngữ liệu điền từ / Quảng cáo / Tờ rơi" : "📖 Đoạn văn đọc hiểu");
             card.style.background = "var(--bg-subtle)";
-            card.innerHTML = `<div style="font-weight:700; color:var(--primary); margin-bottom:8px;">${blockLabel}</div><p style="white-space: pre-wrap; line-height: 1.65; margin:0; color:var(--text-main);">${escapeHtml(q.content)}</p>`;
+            card.innerHTML = `<div style="font-weight:700; color:var(--primary); margin-bottom:8px;">${blockLabel}</div><p style="white-space: pre-wrap; line-height: 1.65; margin:0; color:var(--text-main);">${formatExamRichText(q.content)}</p>`;
             card.dataset.type = 'passage';
             container.appendChild(card);
             return;
@@ -3310,7 +3322,7 @@ function renderSavedExercise(lesson, viewport, isAdmin = false) {
         qHeader.className = "quiz-q-header";
         qHeader.innerHTML = `
             <span class="quiz-q-badge">Câu ${currentNum}</span>
-            <div style="font-weight:600; font-size:0.96rem; line-height:1.5; color:var(--text-main);">${escapeHtml(q.question)}</div>
+            <div style="font-weight:600; font-size:0.96rem; line-height:1.5; color:var(--text-main);">${formatExamRichText(q.question)}</div>
         `;
         card.appendChild(qHeader);
 
