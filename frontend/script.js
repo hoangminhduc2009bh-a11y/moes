@@ -180,8 +180,34 @@ async function switchLessonView(lessonId) {
             restoreActiveTreeNodes();
 
 
-            if (isTestLessonType(lesson.type)) { 
-                renderExerciseLobby(lesson, viewport, isAdmin);
+            if (isInteractiveExerciseLesson(lesson)) {
+                let parsedItems = [];
+                try { parsedItems = JSON.parse(lesson.quiz_data || "[]"); } catch (e) {}
+
+                if (Array.isArray(parsedItems) && parsedItems.length > 0) {
+                    renderExerciseLobby(lesson, viewport, isAdmin);
+                    return;
+                }
+
+                // Nếu là chuyên đề ngữ pháp cũ chưa bóc câu hỏi từ file
+                viewport.innerHTML = `
+                    <div class="exam-lobby-wrapper">
+                        <div class="exam-lobby-header">
+                            <div class="exam-lobby-badge">📐 Chuyên đề Ngữ pháp • Bài tập luyện tập</div>
+                            <h1 class="exam-lobby-title">${escapeHtml(lesson.title)}</h1>
+                        </div>
+                        <div class="exam-lobby-body" style="text-align:center;">
+                            <p style="color:var(--text-muted); margin-bottom:1.25rem;">
+                                Đề bài này chưa được bóc tách thành câu hỏi tương tác.
+                            </p>
+                            ${isAdmin ? `
+                                <button class="btn btn-primary" onclick="convertGrammarFileToExercise(${lesson.id})">
+                                    🤖 Bóc file thành bài tập ngay
+                                </button>
+                            ` : `<button class="btn btn-secondary" onclick="switchLessonView('all')">← Quay lại Trang chủ</button>`}
+                        </div>
+                    </div>
+                `;
                 return;
             }
 
@@ -240,6 +266,28 @@ async function switchLessonView(lessonId) {
         viewport.innerHTML = `<p style="color:var(--danger)">⚠️ Lỗi kết nối đồng bộ kho dữ liệu bài học.</p>`;
     }
 }
+
+async function convertGrammarFileToExercise(lessonId) {
+    const token = getCleanToken();
+    const viewport = document.getElementById("lesson-viewport");
+    if (viewport) {
+        viewport.innerHTML = `<div style="text-align:center; padding:3rem; color:var(--primary);">🤖 Đang bóc tách câu hỏi bài tập từ file chuyên đề...</div>`;
+    }
+    const fd = new FormData();
+    fd.append("exercise_type", "mixed");
+    try {
+        const res = await fetch(`${API_BASE}/api/lessons/${lessonId}/retry-extract`, {
+            method: "POST",
+            headers: { "Authorization": `Bearer ${token}` },
+            body: fd
+        });
+        if (!res.ok) throw new Error("Không thể bóc bài tập từ file.");
+        await switchLessonView(lessonId);
+    } catch (e) {
+        alert("❌ " + e.message);
+    }
+}
+
 
 let cachedHomeIntro = {
     title: "Chào mừng đến với MOES — Nền tảng học Tiếng Anh thông minh cùng AI",
@@ -703,6 +751,139 @@ function isTestLessonType(type) {
     return ["exercise", "placement", "skill_practice", "assessment", "thptqg"].includes(type);
 }
 
+let cachedFourSkillsReport = null;
+
+function isGrammarExerciseLesson(lesson) {
+    if (!lesson) return false;
+    const kw = String(lesson.keywords || "").toLowerCase().trim();
+    return lesson.type === "theory" && kw === "grammar";
+}
+
+function isInteractiveExerciseLesson(lesson) {
+    if (!lesson) return false;
+    return isTestLessonType(lesson.type) || isGrammarExerciseLesson(lesson);
+}
+
+function isMustCompleteAllQuestionsLesson(lesson) {
+    if (!lesson) return false;
+    return (
+        lesson.type === "placement" ||
+        lesson.type === "assessment" ||
+        lesson.type === "skill_practice" ||
+        lesson.type === "exercise" ||
+        isGrammarExerciseLesson(lesson)
+    );
+}
+
+async function fetchFourSkillsReport() {
+    const token = getCleanToken();
+    if (!token) return null;
+    try {
+        const res = await fetch(`${API_BASE}/api/tests/skill-summary`, {
+            headers: { "Authorization": `Bearer ${token}` }
+        });
+        if (res.ok) {
+            cachedFourSkillsReport = await res.json();
+            return cachedFourSkillsReport;
+        }
+    } catch (e) {
+        console.error("Lỗi tải tổng hợp 4 kỹ năng:", e);
+    }
+    return cachedFourSkillsReport;
+}
+
+function renderFourSkillsScorecardHtml(section, reportData) {
+    if (section !== "placement" && section !== "assessment") return "";
+    const groupLabel = section === "placement" ? "ĐẦU VÀO (PLACEMENT TEST)" : "ĐẦU RA (ASSESSMENT TEST)";
+    const groupData = reportData?.[section] || { skills: {}, completed_count: 0, all_completed: false, average_10: null, classification: "" };
+    const skillsMap = groupData.skills || {};
+
+    const skillCardsHtml = TEST_SKILL_SUBS.map(sub => {
+        const item = skillsMap[sub.id];
+        const done = Boolean(item && item.score_10 !== undefined && item.score_10 !== null);
+        return `
+            <div class="home-stat-mini" style="text-align:left; padding:12px; border-color:${done ? 'var(--success)' : 'var(--border-color)'};">
+                <div style="font-size:0.82rem; font-weight:700; color:var(--text-secondary);">${sub.icon} ${sub.label}</div>
+                <div style="font-size:1.25rem; font-weight:800; margin-top:4px; color:${done ? 'var(--success)' : 'var(--text-muted)'};">
+                    ${done ? `${Number(item.score_10).toFixed(2)} / 10` : 'Chưa làm'}
+                </div>
+                <div style="font-size:0.74rem; color:var(--text-muted); margin-top:2px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">
+                    ${done ? escapeHtml(item.lesson_title || 'Đã hoàn thành') : 'Chọn đề ở thư mục để làm'}
+                </div>
+            </div>
+        `;
+    }).join("");
+
+    let finalBannerHtml = "";
+    if (groupData.all_completed) {
+        const deltaHtml = (section === "assessment" && typeof groupData.progress_delta === "number")
+            ? `<span style="margin-left:10px; padding:3px 10px; border-radius:999px; font-size:0.82rem; font-weight:700; background:${groupData.progress_delta >= 0 ? 'var(--success-soft)' : 'var(--danger-soft)'}; color:${groupData.progress_delta >= 0 ? 'var(--success)' : 'var(--danger)'};">
+                ${groupData.progress_delta >= 0 ? `📈 Tăng +${groupData.progress_delta.toFixed(2)} điểm so với Đầu vào` : `📉 Giảm ${groupData.progress_delta.toFixed(2)} điểm so với Đầu vào`}
+              </span>`
+            : "";
+
+        const aiEvalContent = groupData.ai_evaluation
+            ? formatAIResponse(groupData.ai_evaluation)
+            : escapeHtml(groupData.classification);
+
+        finalBannerHtml = `
+            <div style="margin-top:14px; padding:14px 16px; border-radius:12px; background:var(--success-soft); border:1.5px solid var(--success);">
+                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+                    <div style="font-weight:800; font-size:1.05rem; color:var(--success);">
+                        🏆 ĐIỂM TỔNG HỢP 4 KỸ NĂNG (${groupLabel}): ${Number(groupData.average_10).toFixed(2)} / 10
+                        ${deltaHtml}
+                    </div>
+                    <button type="button" class="btn btn-sm btn-secondary" onclick="resetFourSkillsGroup('${section}')">🔄 Làm lại đợt mới</button>
+                </div>
+                <div style="margin-top:8px; font-size:0.88rem; color:var(--text-main);">
+                    <b>Xếp loại:</b> ${escapeHtml(groupData.classification)}
+                </div>
+                <div style="margin-top:10px; padding:12px 14px; border-radius:10px; background:var(--bg-surface); border:1px solid var(--primary-border); font-size:0.9rem; line-height:1.6; color:var(--text-main);">
+                    <div style="font-weight:700; color:var(--primary); margin-bottom:4px;">🤖 Đánh giá & Lộ trình đề xuất từ AI:</div>
+                    <div>${aiEvalContent}</div>
+                </div>
+            </div>
+        `;
+    } else {
+        finalBannerHtml = `
+            <div style="margin-top:12px; font-size:0.85rem; color:var(--warning); font-weight:600;">
+                ⏳ Tiến độ: Đã hoàn thành <b>${groupData.completed_count}/4</b> kỹ năng. Hoàn thành đủ cả 4 kỹ năng để hệ thống tự động chấm điểm tổng hợp theo thang 10!
+            </div>
+        `;
+    }
+
+    return `
+        <div class="themed-panel-box" style="margin-bottom:1.25rem; border:1.5px solid var(--primary-border);">
+            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
+                <h3 style="margin:0; font-size:1rem; color:var(--primary);">📊 Bảng điểm 4 Kỹ năng — ${groupLabel} (Thang 10)</h3>
+                <span class="custom-quiz-badge" style="margin:0;">${groupData.completed_count}/4 kỹ năng</span>
+            </div>
+            <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap:10px;">
+                ${skillCardsHtml}
+            </div>
+            ${finalBannerHtml}
+        </div>
+    `;
+}
+
+async function resetFourSkillsGroup(testGroup) {
+    if (!confirm("Bạn có chắc muốn đặt lại bảng điểm 4 kỹ năng này để thi lại đợt mới không?")) return;
+    const token = getCleanToken();
+    try {
+        const res = await fetch(`${API_BASE}/api/tests/skill-reset`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json", "Authorization": `Bearer ${token}` },
+            body: JSON.stringify({ test_group: testGroup })
+        });
+        if (res.ok) {
+            cachedFourSkillsReport = await res.json();
+            renderCategoryViewport(testGroup, "all-levels", activeTreeState.subId || "listening");
+        }
+    } catch (e) {
+        alert("❌ Lỗi đặt lại bảng điểm.");
+    }
+}
+
 function getLessonSection(lesson) {
     const t = lesson.type || "theory";
     const isThptqg = normalizeLessonCategory(lesson.level) === "on-thptqg" || t === "thptqg";
@@ -969,7 +1150,7 @@ function restoreActiveTreeNodes() {
     }
 }
 
-function renderCategoryViewport(section, gradeId, subId) {
+async function renderCategoryViewport(section, gradeId, subId) {
     activeTreeState = { section, gradeId, subId };
     document.querySelectorAll(".menu-item").forEach(item => item.classList.remove("active"));
     closeSidebarExplicitly();
@@ -998,6 +1179,12 @@ function renderCategoryViewport(section, gradeId, subId) {
         return true;
     });
 
+    let scorecardHtml = "";
+    if (isTestSkillSection) {
+        await fetchFourSkillsReport();
+        scorecardHtml = renderFourSkillsScorecardHtml(section, cachedFourSkillsReport);
+    }
+
     const isAdmin = isCurrentUserAdmin();
     const headingText = isTestSkillSection && subObj
         ? `${subObj.icon} ${subObj.label}`
@@ -1006,7 +1193,8 @@ function renderCategoryViewport(section, gradeId, subId) {
     const cardsHtml = items.length > 0
         ? `<div class="category-lessons-grid">
             ${items.map(item => {
-                const isTest = isTestLessonType(item.type);
+                const isTest = isInteractiveExerciseLesson(item);
+                const isGrammarEx = isGrammarExerciseLesson(item);
                 return `
                     <div class="category-lesson-card" onclick="switchLessonView(${item.id})">
                         <div>
@@ -1018,11 +1206,11 @@ function renderCategoryViewport(section, gradeId, subId) {
                                 ${escapeHtml(item.title)}
                             </div>
                             <div style="font-size:0.83rem; color:var(--text-muted); line-height:1.45;">
-                                ${escapeHtml(item.summary) || (isTest ? "Nhấn để xem cấu trúc đề và bắt đầu làm bài." : "Nhấn để xem nội dung chi tiết.")}
+                                ${escapeHtml(item.summary) || (isGrammarEx ? "Bài tập thực hành chuyên đề ngữ pháp." : (isTest ? "Nhấn để xem cấu trúc đề và bắt đầu làm bài." : "Nhấn để xem nội dung chi tiết."))}
                             </div>
                         </div>
                         <div style="display:flex; justify-content:space-between; align-items:center; padding-top:8px; border-top:1px solid var(--border-color);">
-                            <span style="color:var(--primary); font-weight:700; font-size:0.84rem;">${isTest ? "Vào luyện tập →" : "Xem bài học →"}</span>
+                            <span style="color:var(--primary); font-weight:700; font-size:0.84rem;">${isTest ? "Vào làm bài →" : "Xem bài học →"}</span>
                             ${isAdmin ? `<button type="button" class="btn btn-sm btn-danger" onclick="event.stopPropagation(); deleteLesson(${item.id})">🗑️</button>` : ""}
                         </div>
                     </div>
@@ -1043,6 +1231,7 @@ function renderCategoryViewport(section, gradeId, subId) {
             <span style="font-size:0.88rem; font-weight:700; color:var(--text-muted);">Tổng cộng: ${items.length} mục</span>
         </div>
         <hr class="themed-divider">
+        ${scorecardHtml}
         ${cardsHtml}
     `;
 }
@@ -1070,41 +1259,44 @@ function onUploadTypeChange() {
 
     const hideGrade = (val === "thptqg" || val === "placement" || val === "assessment");
     if (gradeGroup) gradeGroup.style.display = hideGrade ? "none" : "block";
-    if (exBlock) exBlock.style.display = isTestLessonType(val) ? "block" : "none";
 
-    if (!subGroup || !subSelect) return;
-
-    if (val === "placement" || val === "assessment") {
-        subGroup.style.display = "block";
-        subSelect.innerHTML = `
-            <option value="listening">🎧 Listening</option>
-            <option value="language-reading">📖 Language & Reading</option>
-            <option value="writing">✍️ Writing</option>
-            <option value="speaking">🎙️ Speaking</option>
-        `;
-    } else if (val === "theory") {
-        subGroup.style.display = "block";
-        subSelect.innerHTML = `
-            <option value="grammar">📐 Ngữ pháp</option>
-            <option value="vocab">🔤 Từ vựng</option>
-        `;
-    } else if (val === "skill_practice") {
-        subGroup.style.display = "block";
-        subSelect.innerHTML = `
-            <option value="reading">📖 Reading (Đọc hiểu)</option>
-            <option value="speaking">🎙️ Speaking (Luyện nói)</option>
-            <option value="listening">🎧 Listening (Nghe hiểu)</option>
-            <option value="writing">✍️ Writing (Luyện viết)</option>
-        `;
-    } else if (val === "thptqg") {
-        subGroup.style.display = "block";
-        subSelect.innerHTML = `
-            <option value="mock-test">🎓 Đề luyện thi THPTQG</option>
-        `;
-    } else {
-        subGroup.style.display = "none";
-        subSelect.innerHTML = `<option value="">Mặc định</option>`;
+    if (subGroup && subSelect) {
+        if (val === "placement" || val === "assessment") {
+            subGroup.style.display = "block";
+            subSelect.innerHTML = `
+                <option value="listening">🎧 Listening</option>
+                <option value="language-reading">📖 Language & Reading</option>
+                <option value="writing">✍️ Writing</option>
+                <option value="speaking">🎙️ Speaking</option>
+            `;
+        } else if (val === "theory") {
+            subGroup.style.display = "block";
+            subSelect.innerHTML = `
+                <option value="grammar">📐 Ngữ pháp (Bài tập)</option>
+                <option value="vocab">🔤 Từ vựng</option>
+            `;
+        } else if (val === "skill_practice") {
+            subGroup.style.display = "block";
+            subSelect.innerHTML = `
+                <option value="reading">📖 Reading (Đọc hiểu)</option>
+                <option value="speaking">🎙️ Speaking (Luyện nói)</option>
+                <option value="listening">🎧 Listening (Nghe hiểu)</option>
+                <option value="writing">✍️ Writing (Luyện viết)</option>
+            `;
+        } else if (val === "thptqg") {
+            subGroup.style.display = "block";
+            subSelect.innerHTML = `
+                <option value="mock-test">🎓 Đề luyện thi THPTQG</option>
+            `;
+        } else {
+            subGroup.style.display = "none";
+            subSelect.innerHTML = `<option value="">Mặc định</option>`;
+        }
     }
+
+    const subVal = subSelect?.value || "";
+    const showExBlock = isTestLessonType(val) || (val === "theory" && subVal === "grammar");
+    if (exBlock) exBlock.style.display = showExBlock ? "block" : "none";
 
     const exSel = document.getElementById("upload-exercise-type");
     const timeInput = document.getElementById("upload-time-limit");
@@ -1114,10 +1306,10 @@ function onUploadTypeChange() {
     if (exSel) {
         if (val === "thptqg") {
             exSel.value = "thptqg";
-        } else if (subSelect.value === "language-reading") {
+        } else if (subVal === "language-reading" || (val === "theory" && subVal === "grammar")) {
             exSel.value = "mixed";
-        } else if (["reading", "speaking", "listening", "writing"].includes(subSelect.value)) {
-            exSel.value = subSelect.value;
+        } else if (["reading", "speaking", "listening", "writing"].includes(subVal)) {
+            exSel.value = subVal;
         } else {
             exSel.value = "mixed";
         }
@@ -1170,7 +1362,16 @@ function showUploadForm(event) {
 
             <div id="upload-sub-group">
                 <label class="custom-quiz-label" for="upload-sub-category">3. Phân mục / Kỹ năng *</label>
-                <select id="upload-sub-category" class="form-control" onchange="const exSel=document.getElementById('upload-exercise-type'); const lType=document.getElementById('upload-lesson-type')?.value; if(exSel){ exSel.value=(lType==='thptqg')?'thptqg':(['reading','speaking','listening','writing'].includes(this.value)?this.value:'mixed'); toggleListeningAudioUploadField(); }"></select>
+                <select id="upload-sub-category" class="form-control" onchange="const exSel=document.getElementById('upload-exercise-type'); 
+                    const lType=document.getElementById('upload-lesson-type')?.value; 
+                    const exBlock=document.getElementById('exercise-settings-block'); 
+                    if(exBlock){ 
+                        exBlock.style.display=(isTestLessonType(lType)||(lType==='theory'&&this.value==='grammar'))?'block':'none'; 
+                    } 
+                    if(exSel){ 
+                        exSel.value=(lType==='thptqg')?'thptqg':(['reading','speaking','listening','writing'].includes(this.value)?this.value:'mixed'); 
+                        toggleListeningAudioUploadField();}">
+                </select>
             </div>
         </div>
 
@@ -1248,7 +1449,7 @@ async function showEditForm(lessonId) {
         const viewport = document.getElementById('lesson-viewport');
         if (!viewport) return;
 
-        const isTest = isTestLessonType(lesson.type);
+        const isTest = isInteractiveExerciseLesson(lesson);
         let contentEditHtml = "";
 
         if (isTest) {
@@ -1294,7 +1495,7 @@ async function showEditForm(lessonId) {
             <input type="hidden" id="edit-lesson-id" value="${lesson.id}">
             <input type="hidden" id="edit-lesson-type" value="${lesson.type || 'theory'}">
 
-            <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap:12px; margin-bottom:1.25rem;">
+            <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap:12px; margin-bottom:1.25rem;">
                 <div>
                     <label class="custom-quiz-label">Khối lớp / Danh mục</label>
                     <select id="upload-lesson-level" class="form-control">
@@ -1317,6 +1518,12 @@ async function showEditForm(lessonId) {
                         <option value="mock-test">🎓 Đề thi THPTQG</option>
                     </select>
                 </div>
+                ${isTest ? `
+                <div>
+                    <label class="custom-quiz-label" for="edit-time-limit">⏱️ Thời gian làm bài (Phút)</label>
+                    <input type="number" id="edit-time-limit" class="form-control" min="0" value="${lesson.time_limit ?? 15}" placeholder="0 = Không giới hạn">
+                </div>
+                ` : ''}
             </div>
 
             <div class="form-group">
@@ -1672,6 +1879,7 @@ async function submitSaveLesson(isEdit = false) {
     const rawLevel = document.getElementById("upload-lesson-level")?.value || "Lớp 10";
     const selectedLevel = (!isEdit && lessonType === "thptqg") ? "Ôn THPTQG" : rawLevel;
     const finalLessonType = (!isEdit && lessonType === "thptqg" && subCat === "theory") ? "theory" : lessonType;
+    const isExerciseMode = isTestLessonType(finalLessonType) || (finalLessonType === "theory" && subCat.trim().toLowerCase() === "grammar");
 
     formData.append("title", title);
     formData.append("level", selectedLevel);
@@ -1679,20 +1887,23 @@ async function submitSaveLesson(isEdit = false) {
     formData.append("keywords", subCat);
     formData.append("lesson_type", finalLessonType);
 
-    if (isTestLessonType(finalLessonType) && !isEdit) {
+    if (isExerciseMode && !isEdit) {
         formData.append("time_limit", timeLimit);
         formData.append("exercise_type", document.getElementById("upload-exercise-type")?.value || "mixed");
     }
 
     if (isEdit) {
-        if (isTestLessonType(finalLessonType)) {
+        if (isExerciseMode) {
+            const editedTime = document.getElementById("edit-time-limit")?.value;
+            if (editedTime !== undefined && editedTime !== "") {
+                formData.append("time_limit", Number(editedTime));
+            }
             formData.append("quiz_data", JSON.stringify(editingQuizItems));
         } else {
             formData.append("content", document.getElementById("edit-content")?.value || "");
         }
     }
 
-    
     const btnId = isEdit ? "btnSubmitEdit" : "btnSubmitLesson";
     const btn = document.getElementById(btnId);
 
@@ -1759,7 +1970,7 @@ async function submitSaveLesson(isEdit = false) {
         if (btn) { btn.disabled = false; btn.innerText = isEdit ? "💾 Cập nhật thay đổi" : "🚀 Xác nhận lưu dữ liệu"; }
     }
 }
-// 
+
 function showUploadFormMessage(text, isError) {
     const el = document.getElementById("uploadFormMessage");
     if (!el) return;
@@ -2989,6 +3200,47 @@ function playListeningTranscriptTTS(idx, speed = 1.0) {
     });
 }
 
+function handleSpeakingMp3Upload(qNum, inputEl) {
+    const file = inputEl?.files?.[0];
+    if (!file) return;
+
+    const isMp3 = file.type === "audio/mpeg" || file.type === "audio/mp3" || /\.mp3$/i.test(file.name);
+    if (!isMp3) {
+        inputEl.value = "";
+        return alert("⚠️ Vui lòng chọn đúng file định dạng .mp3!");
+    }
+    if (file.size > 10 * 1024 * 1024) {
+        inputEl.value = "";
+        return alert("⚠️ File MP3 vượt quá 10MB. Vui lòng chọn file dung lượng nhỏ hơn!");
+    }
+
+    speakingRecordings[qNum] = file;
+    const card = document.getElementById(`quiz-card-${qNum}`);
+    if (card) {
+        card.dataset.userAnswer = `[File MP3: ${file.name}]`;
+        delete card.dataset.speakingScore;
+    }
+
+    const badgeEl = document.getElementById(`mp3-file-badge-${qNum}`);
+    if (badgeEl) {
+        badgeEl.innerText = `🎵 Đã chọn file: ${file.name} (${(file.size / (1024 * 1024)).toFixed(2)} MB)`;
+    }
+
+    const playback = document.getElementById(`rec-audio-${qNum}`);
+    if (playback) {
+        playback.src = URL.createObjectURL(file);
+        playback.classList.remove("hidden");
+    }
+
+    document.getElementById(`btn-eval-speaking-${qNum}`)?.classList.remove("hidden");
+    document.getElementById(`q-dot-${qNum}`)?.classList.add("answered");
+
+    const statusEl = document.getElementById(`rec-status-${qNum}`);
+    if (statusEl) {
+        statusEl.innerHTML = `✅ Sẵn sàng chấm điểm! Bấm <b>Chấm điểm Speaking AI</b> hoặc bấm <b>Nộp bài</b> bên dưới.`;
+    }
+}
+
 async function toggleSpeakingRecord(qNum) {
     const btn = document.getElementById(`btn-rec-${qNum}`);
     const statusEl = document.getElementById(`rec-status-${qNum}`);
@@ -3013,20 +3265,26 @@ async function toggleSpeakingRecord(qNum) {
             const blob = new Blob(chunks, { type: recorder.mimeType || "audio/webm" });
             speakingRecordings[qNum] = blob;
 
-            const audioUrl = URL.createObjectURL(blob);
+            const card = document.getElementById(`quiz-card-${qNum}`);
+            if (card) {
+                card.dataset.userAnswer = "[Bản ghi âm trực tiếp]";
+                delete card.dataset.speakingScore;
+            }
+
             const playback = document.getElementById(`rec-audio-${qNum}`);
             if (playback) {
-                playback.src = audioUrl;
+                playback.src = URL.createObjectURL(blob);
                 playback.classList.remove("hidden");
             }
-            const evalBtn = document.getElementById(`btn-eval-speaking-${qNum}`);
-            if (evalBtn) evalBtn.classList.remove("hidden");
+            document.getElementById(`btn-eval-speaking-${qNum}`)?.classList.remove("hidden");
+            document.getElementById(`q-dot-${qNum}`)?.classList.add("answered");
+            window.updateExerciseAnsweredProgress?.();
 
             if (btn) {
                 btn.classList.remove("is-recording");
                 btn.innerHTML = "🔄 Ghi âm lại";
             }
-            if (statusEl) statusEl.innerText = "✅ Đã lưu bản ghi âm. Bấm 'Chấm điểm AI' để xem nhận xét!";
+            if (statusEl) statusEl.innerText = "✅ Đã lưu bản ghi âm. Bấm 'Chấm điểm Speaking AI' hoặc 'Nộp bài'!";
         };
 
         recorder.start();
@@ -3036,13 +3294,13 @@ async function toggleSpeakingRecord(qNum) {
         }
         if (statusEl) statusEl.innerText = "🔴 Đang thu âm giọng nói của bạn...";
     } catch (err) {
-        alert("⚠️ Không thể truy cập Micro. Vui lòng cấp quyền Micro trên trình duyệt!");
+        alert("⚠️ Không thể truy cập Micro. Bạn có thể tải file .mp3 bài nói lên để nộp!");
     }
 }
 
 async function evaluateSpeakingQuestionAI(qNum) {
-    const blob = speakingRecordings[qNum];
-    if (!blob) return alert("Vui lòng ghi âm câu trả lời trước!");
+    const audioFile = speakingRecordings[qNum];
+    if (!audioFile) return alert("Vui lòng tải file MP3 hoặc ghi âm câu trả lời trước!");
 
     const token = getCleanToken();
     if (!token) return alert("Vui lòng đăng nhập để dùng chấm điểm Speaking AI!");
@@ -3053,8 +3311,9 @@ async function evaluateSpeakingQuestionAI(qNum) {
 
     if (evalBtn) { evalBtn.disabled = true; evalBtn.innerText = "🤖 AI đang nghe & chấm điểm..."; }
 
+    const fileName = audioFile.name || `speaking_q${qNum}.webm`;
     const formData = new FormData();
-    formData.append("audio", blob, `speaking_q${qNum}.webm`);
+    formData.append("audio", audioFile, fileName);
     formData.append("prompt_text", card?.dataset.speakingPrompt || "");
     formData.append("mode", card?.dataset.speakingMode || "qa");
     formData.append("sample_answer", card?.dataset.correctAnswer || "");
@@ -3070,24 +3329,23 @@ async function evaluateSpeakingQuestionAI(qNum) {
 
         const scoreVal = Number(data.score || 0);
         if (card) {
-            card.dataset.userAnswer = data.transcript || "[Đã ghi âm]";
+            card.dataset.userAnswer = data.transcript || `[Đã nộp: ${fileName}]`;
             card.dataset.speakingScore = String(scoreVal);
         }
 
-        const qDot = document.getElementById(`q-dot-${qNum}`);
-        qDot?.classList.add("answered");
+        document.getElementById(`q-dot-${qNum}`)?.classList.add("answered");
 
         if (resultBox) {
             resultBox.classList.remove("hidden");
             resultBox.innerHTML = `
                 <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
-                    <strong style="color:var(--primary);">🎯 Kết quả đánh giá phát âm AI</strong>
+                    <strong style="color:var(--primary);">🎯 Kết quả đánh giá Speaking AI</strong>
                     <span style="background:${scoreVal >= 6.5 ? 'var(--success-soft)' : 'var(--warning-soft)'}; color:${scoreVal >= 6.5 ? 'var(--success)' : 'var(--warning)'}; padding:3px 10px; border-radius:999px; font-weight:800;">
                         Điểm: ${scoreVal.toFixed(1)} / 10
                     </span>
                 </div>
                 <div style="margin-bottom:6px;"><b>🗣️ AI nghe được:</b> <em>"${escapeHtml(data.transcript || '')}"</em></div>
-                <div style="margin-bottom:6px;"><b>💡 Nhận xét phát âm & trôi chảy:</b> ${escapeHtml(data.pronunciation_feedback || '')}</div>
+                <div style="margin-bottom:6px;"><b>💡 Nhận xét phát âm & nội dung:</b> ${escapeHtml(data.pronunciation_feedback || '')}</div>
                 <div style="color:var(--success);"><b>✨ Gợi ý diễn đạt tự nhiên:</b> ${escapeHtml(data.improved_answer || '')}</div>
             `;
         }
@@ -3153,10 +3411,16 @@ function renderSavedExercise(lesson, viewport, isAdmin = false) {
             <div class="exam-q-palette" id="exam-q-palette">${paletteDotsHtml}</div>
         </div>
 
-        <div id="exercise-container" data-topic="${escapeHtml(lesson.title)}"></div>
+        <div id="exercise-container"
+            data-topic="${escapeHtml(lesson.title)}"
+            data-lesson-id="${lesson.id || 0}"
+            data-lesson-type="${escapeHtml(lesson.type || '')}"
+            data-lesson-keywords="${escapeHtml(lesson.keywords || '')}"
+            data-must-complete-all="${isMustCompleteAllQuestionsLesson(lesson) ? '1' : '0'}">
+        </div>
 
         <div style="display:flex; gap:10px; margin-top:20px; flex-wrap:wrap;">
-            <button id="btn-submit-exercise" class="btn btn-success" style="flex:1; padding:13px; font-size:0.95rem;" onclick="submitExercise()">
+            <button id="btn-submit-exercise" class="btn btn-success" style="flex:1; padding:13px; font-size:0.95rem;" onclick="submitExercise(false)">
                 ✅ Nộp bài, Lưu điểm & Xem giải thích
             </button>
             <button class="btn btn-secondary" style="padding:13px 18px;" onclick="switchLessonView('all')">Thoát</button>
@@ -3166,12 +3430,12 @@ function renderSavedExercise(lesson, viewport, isAdmin = false) {
     const container = document.getElementById("exercise-container");
     let questionIdx = 1;
 
-    const updateAnsweredProgress = () => {
+    window.updateExerciseAnsweredProgress = () => {
         const qCards = document.querySelectorAll("#exercise-container .quiz-card[data-q-num]");
         let answered = 0;
         qCards.forEach(c => {
-            const num = c.dataset.qNum;
-            const hasAns = (c.dataset.userAnswer || "").trim().length > 0;
+            const num = Number(c.dataset.qNum);
+            const hasAns = (c.dataset.userAnswer || "").trim().length > 0 || Boolean(speakingRecordings[num]);
             if (hasAns) answered++;
             document.getElementById(`q-dot-${num}`)?.classList.toggle("answered", hasAns);
         });
@@ -3233,7 +3497,6 @@ function renderSavedExercise(lesson, viewport, isAdmin = false) {
             `;
 
             container.appendChild(listeningDiv);
-            
 
             if (listeningDiv.classList.contains("is-sticky-audio")) {
                 const topbar = viewport.querySelector(".exam-topbar-sticky");
@@ -3294,20 +3557,31 @@ function renderSavedExercise(lesson, viewport, isAdmin = false) {
             card.innerHTML = `
                 <div class="quiz-q-header">
                     <span class="quiz-q-badge" style="background:var(--success-soft); color:var(--success); border-color:var(--success);">🎙️ Câu ${currentNum} • Speaking</span>
-                    <div style="font-weight:600; font-size:0.98rem; line-height:1.55; color:var(--text-main);">${escapeHtml(promptText)}</div>
+                    <div style="font-weight:600; font-size:0.98rem; line-height:1.55; color:var(--text-main);">${formatExamRichText(promptText)}</div>
                 </div>
                 <div class="speaking-studio-box">
                     <div class="speaking-controls-row">
-                        <button type="button" id="btn-rec-${currentNum}" class="btn-record-mic" onclick="toggleSpeakingRecord(${currentNum})">
-                            🎙️ Bắt đầu ghi âm
+                        <button type="button" class="btn btn-secondary btn-sm" onclick="speakEnglishWord(document.getElementById('quiz-card-${currentNum}').dataset.speakingPrompt)">
+                            🔊 Nghe đề bài
                         </button>
-                        <audio id="rec-audio-${currentNum}" controls class="hidden" style="height:36px;"></audio>
-                        <button type="button" id="btn-eval-speaking-${currentNum}" class="btn btn-primary btn-sm hidden" onclick="evaluateSpeakingQuestionAI(${currentNum})">
-                            🤖 Chấm điểm phát âm AI
+                        <label class="btn btn-primary btn-sm" style="cursor:pointer; margin:0;">
+                            📁 Tải file MP3 nộp bài
+                            <input type="file" id="mp3-file-${currentNum}" accept=".mp3,audio/mpeg,audio/mp3" class="hidden"
+                                onchange="handleSpeakingMp3Upload(${currentNum}, this); window.updateExerciseAnsweredProgress?.();">
+                        </label>
+                        <button type="button" id="btn-rec-${currentNum}" class="btn-record-mic" onclick="toggleSpeakingRecord(${currentNum})">
+                            🎙️ Hoặc ghi âm trực tiếp
+                        </button>
+                    </div>
+                    <div id="mp3-file-badge-${currentNum}" style="margin-top:8px; font-size:0.83rem; font-weight:600; color:var(--primary);"></div>
+                    <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin-top:8px;">
+                        <audio id="rec-audio-${currentNum}" controls class="hidden" style="height:36px; flex:1; min-width:220px;"></audio>
+                        <button type="button" id="btn-eval-speaking-${currentNum}" class="btn btn-success btn-sm hidden" onclick="evaluateSpeakingQuestionAI(${currentNum})">
+                            🤖 Chấm điểm Speaking AI (Thang 10)
                         </button>
                     </div>
                     <div id="rec-status-${currentNum}" style="font-size:0.8rem; color:var(--text-muted); margin-top:8px;">
-                        Nhấn nút đỏ để nói câu trả lời của bạn bằng tiếng Anh.
+                        Tải lên file <b>.mp3</b> bài nói của bạn (tối đa 10MB) hoặc ghi âm trực tiếp bằng Micro.
                     </div>
                     <div id="speaking-eval-result-${currentNum}" class="speaking-eval-card hidden"></div>
                 </div>
@@ -3332,7 +3606,7 @@ function renderSavedExercise(lesson, viewport, isAdmin = false) {
             textarea.placeholder = "Nhập câu trả lời của bạn vào đây...";
             textarea.oninput = () => {
                 card.dataset.userAnswer = textarea.value;
-                updateAnsweredProgress();
+                window.updateExerciseAnsweredProgress();
             };
             card.appendChild(textarea);
         } else {
@@ -3344,7 +3618,7 @@ function renderSavedExercise(lesson, viewport, isAdmin = false) {
                     card.querySelectorAll(".quiz-opt").forEach(o => o.classList.remove("selected"));
                     btn.classList.add("selected");
                     card.dataset.userAnswer = opt;
-                    updateAnsweredProgress();
+                    window.updateExerciseAnsweredProgress();
                 };
                 card.appendChild(btn);
             });
@@ -3376,15 +3650,62 @@ function renderSavedExercise(lesson, viewport, isAdmin = false) {
             if (timeLeft <= 0) {
                 clearInterval(exerciseTimerInterval);
                 alert("⏳ Đã hết thời gian làm bài! Hệ thống tự động nộp bài.");
-                submitExercise();
+                submitExercise(true);
             }
         }, 1000);
     }
 }
 
-window.submitExercise = async function () {
+window.submitExercise = async function (isAutoSubmit = false) {
+    const token = getCleanToken();
+    if (!token) return alert("Bạn cần đăng nhập để nộp bài và lưu điểm!");
+
+    const container = document.getElementById("exercise-container");
+    if (!container) return;
+
+    const mustCompleteAll = container.dataset.mustCompleteAll === "1";
+    const cards = Array.from(container.querySelectorAll(".quiz-card")).filter(c => c.dataset.type !== "passage");
+
+    // 1. Ràng buộc phải làm đủ tất cả các câu mới được nộp bài (trừ khi hết giờ tự động nộp)
+    if (!isAutoSubmit && mustCompleteAll) {
+        const missingNums = [];
+        cards.forEach(card => {
+            card.style.border = "";
+            const qNum = Number(card.dataset.qNum);
+            const hasAns = (card.dataset.userAnswer || "").trim().length > 0 || Boolean(speakingRecordings[qNum]);
+            if (!hasAns) {
+                missingNums.push(qNum);
+                card.style.border = "2px solid var(--danger)";
+            }
+        });
+
+        if (missingNums.length > 0) {
+            document.getElementById(`quiz-card-${missingNums[0]}`)?.scrollIntoView({ behavior: "smooth", block: "center" });
+            return alert(
+                `⚠️ Bạn phải làm đủ tất cả các câu mới được nộp bài!\n` +
+                `Hiện còn thiếu ${missingNums.length} câu: Câu ${missingNums.join(", ")}.`
+            );
+        }
+    }
+
     if (exerciseTimerInterval) clearInterval(exerciseTimerInterval);
     window.speechSynthesis?.cancel();
+
+    const submitBtn = document.getElementById("btn-submit-exercise");
+    if (submitBtn) {
+        submitBtn.disabled = true;
+        submitBtn.innerText = "⏳ Đang chấm điểm & tổng hợp kết quả...";
+    }
+
+    // 2. Tự động chấm AI cho các câu Speaking đã tải MP3/ghi âm nhưng chưa bấm chấm lẻ
+    for (const card of cards) {
+        if (card.dataset.type === "speaking") {
+            const qNum = Number(card.dataset.qNum);
+            if (speakingRecordings[qNum] && !card.dataset.speakingScore) {
+                await evaluateSpeakingQuestionAI(qNum);
+            }
+        }
+    }
 
     document.querySelectorAll(".listening-transcript-box").forEach(el => el.classList.remove("hidden"));
 
@@ -3396,20 +3717,17 @@ window.submitExercise = async function () {
         timerbanner.innerHTML = "✅ Đã nộp bài";
     }
 
-    const token = getCleanToken();
-    if (!token) return alert("Bạn cần đăng nhập để lưu điểm bài làm!");
+    const topic = container.dataset.topic || "Bài tập rèn luyện";
+    const lessonId = Number(container.dataset.lessonId || 0);
+    const lessonType = container.dataset.lessonType || "";
+    const lessonKeywords = container.dataset.lessonKeywords || "";
 
-    const container = document.getElementById("exercise-container");
-    const topic = container ? container.dataset.topic : "Bài tập rèn luyện";
-
-    const cards = document.querySelectorAll("#exercise-container .quiz-card");
     let totalQuestions = 0;
     let correctCount = 0;
+    let totalPoints10 = 0;
 
     cards.forEach((card) => {
-        if (card.dataset.type === 'passage') return;
         totalQuestions++;
-
         const userAns = (card.dataset.userAnswer || "").trim();
         const correctAns = (card.dataset.correctAnswer || "").trim();
         const explanation = card.dataset.explanation || "";
@@ -3419,13 +3737,12 @@ window.submitExercise = async function () {
         card.querySelectorAll(".quiz-opt").forEach(btn => btn.disabled = true);
         const ta = card.querySelector("textarea");
         if (ta) ta.disabled = true;
-
         if (ansBox) ansBox.classList.remove("hidden");
 
         if (card.dataset.type === 'speaking') {
-            const spkScore = parseFloat(card.dataset.speakingScore || "0");
-            const isPass = spkScore >= 5.0 || Boolean(speakingRecordings[card.dataset.qNum]);
-            if (isPass) {
+            const spkScore = Math.max(0, Math.min(10, parseFloat(card.dataset.speakingScore || "0")));
+            totalPoints10 += spkScore;
+            if (spkScore >= 5.0) {
                 correctCount++;
                 qDot?.classList.add("correct");
                 card.style.border = "2px solid var(--success)";
@@ -3445,6 +3762,7 @@ window.submitExercise = async function () {
             }
             if (userAns.length > 2) {
                 correctCount++;
+                totalPoints10 += 10;
                 qDot?.classList.add("correct");
             }
         } else {
@@ -3459,6 +3777,7 @@ window.submitExercise = async function () {
 
             if (isMatch) {
                 correctCount++;
+                totalPoints10 += 10;
                 card.style.border = "2px solid var(--success)";
                 if (ansBox) {
                     ansBox.style.color = "var(--success)";
@@ -3478,7 +3797,8 @@ window.submitExercise = async function () {
 
     if (totalQuestions === 0) return alert("Không có câu hỏi nào để nộp!");
 
-    const percentage = Math.round((correctCount / totalQuestions) * 100);
+    const scoreScale10 = Number((totalPoints10 / totalQuestions).toFixed(2));
+    const percentage = Math.round((scoreScale10 / 10) * 100);
 
     try {
         const response = await fetch(`${API_BASE}/api/ai/quiz/score`, {
@@ -3498,17 +3818,46 @@ window.submitExercise = async function () {
 
         if (response.ok) {
             const resultData = await response.json();
-            alert(`🎉 Hoàn thành! Bạn đạt ${correctCount}/${totalQuestions} câu (${percentage}%).`);
-            const submitBtn = document.getElementById("btn-submit-exercise");
-            if (submitBtn) submitBtn.disabled = true;
             if (typeof handleStreakUpdate === 'function') handleStreakUpdate(resultData.streak);
+
+            // 3. Nếu là Đầu vào (placement) hoặc Đầu ra (assessment) -> lưu điểm kỹ năng thang 10 & hiện bảng tổng hợp
+            if (lessonType === "placement" || lessonType === "assessment") {
+                const skillSub = getTestSkillSubCategory({ keywords: lessonKeywords });
+                const skillRes = await fetch(`${API_BASE}/api/tests/skill-result`, {
+                    method: "POST",
+                    headers: {
+                        "Content-Type": "application/json",
+                        "Authorization": `Bearer ${token}`
+                    },
+                    body: JSON.stringify({
+                        test_group: lessonType,
+                        skill: skillSub,
+                        score_10: scoreScale10,
+                        lesson_id: lessonId,
+                        lesson_title: topic
+                    })
+                });
+                if (skillRes.ok) {
+                    cachedFourSkillsReport = await skillRes.json();
+                    const summaryBox = document.createElement("div");
+                    summaryBox.style.marginTop = "16px";
+                    summaryBox.innerHTML = renderFourSkillsScorecardHtml(lessonType, cachedFourSkillsReport);
+                    container.prepend(summaryBox);
+                    summaryBox.scrollIntoView({ behavior: "smooth", block: "start" });
+                }
+            }
+
+            alert(`🎉 Hoàn thành! Điểm số của bạn: ${scoreScale10.toFixed(2)} / 10 (${correctCount}/${totalQuestions} câu).`);
+            if (submitBtn) submitBtn.innerText = `✅ Đã nộp (${scoreScale10.toFixed(2)}/10)`;
         } else {
             const errData = await response.json();
             alert(`⚠️ Không thể lưu kết quả: ${errData.detail || 'Lỗi server'}`);
+            if (submitBtn) { submitBtn.disabled = false; submitBtn.innerText = "✅ Nộp bài, Lưu điểm & Xem giải thích"; }
         }
     } catch (err) {
         console.error("Lỗi lưu điểm:", err);
         alert("❌ Lỗi kết nối máy chủ khi lưu điểm.");
+        if (submitBtn) { submitBtn.disabled = false; submitBtn.innerText = "✅ Nộp bài, Lưu điểm & Xem giải thích"; }
     }
 };
 

@@ -268,6 +268,194 @@ class DriveUploadSessionRequest(BaseModel):
     filename: str
     mime_type: str
     file_size: int
+
+
+class SkillTestResultSchema(BaseModel):
+    test_group: str  # "placement" | "assessment"
+    skill: str       # "listening" | "language-reading" | "writing" | "speaking"
+    score_10: float
+    lesson_id: Optional[int] = None
+    lesson_title: Optional[str] = ""
+
+
+class SkillTestResetSchema(BaseModel):
+    test_group: str  # "placement" | "assessment"
+
+
+REQUIRED_FOUR_SKILLS = ["listening", "language-reading", "writing", "speaking"]
+
+
+def _get_user_id_from_auth_header(request: Request) -> int:
+    auth_header = request.headers.get("Authorization", "")
+    token = auth_header.replace("Bearer ", "").strip()
+    if not token:
+        raise HTTPException(status_code=401, detail="Vui lòng đăng nhập.")
+    try:
+        decoded = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGORITHM])
+        user_id = decoded.get("user_id")
+        if not user_id:
+            raise jwt.PyJWTError()
+        return int(user_id)
+    except jwt.PyJWTError:
+        raise HTTPException(status_code=401, detail="Token không hợp lệ hoặc đã hết hạn.")
+
+
+def _classify_four_skills_score(avg_10: float, test_group: str) -> str:
+    if test_group == "placement":
+        if avg_10 < 5.0:
+            return "Mất gốc / Elementary — Cần củng cố từ vựng & ngữ pháp nền tảng."
+        elif avg_10 < 7.0:
+            return "Trung bình khá / Pre-Intermediate — Nắm được kiến thức cơ bản, cần luyện thêm kỹ năng đọc & nghe."
+        elif avg_10 < 8.5:
+            return "Khá / Intermediate — Nền tảng vững, sẵn sàng luyện đề nâng cao."
+        else:
+            return "Giỏi / Upper-Intermediate — Kỹ năng đồng đều, mục tiêu điểm 8.5+ THPTQG."
+    else:
+        if avg_10 < 5.0:
+            return "Chưa đạt chuẩn đầu ra — Cần ôn tập lại các chuyên đề trọng tâm."
+        elif avg_10 < 7.0:
+            return "Đạt mức Trung bình khá — Hoàn thành mục tiêu cơ bản."
+        elif avg_10 < 8.5:
+            return "Đạt mức Khá — Nắm chắc kiến thức và vận dụng tốt 4 kỹ năng."
+        else:
+            return "Xuất sắc — Đạt chuẩn đầu ra chất lượng cao."
+
+
+async def _generate_four_skills_ai_evaluation(
+    test_group: str,
+    scores_map: dict,
+    avg_10: float,
+    placement_avg: Optional[float] = None,
+) -> str:
+    l_score = scores_map.get("listening", {}).get("score_10", 0)
+    r_score = scores_map.get("language-reading", {}).get("score_10", 0)
+    w_score = scores_map.get("writing", {}).get("score_10", 0)
+    s_score = scores_map.get("speaking", {}).get("score_10", 0)
+
+    compare_note = ""
+    if test_group == "assessment" and placement_avg is not None:
+        delta = round(avg_10 - placement_avg, 2)
+        compare_note = f"- Điểm tổng hợp Đầu vào trước đó: {placement_avg}/10 (Chênh lệch: {delta:+.2f} điểm).\n"
+
+    prompt = (
+        f"Bạn là giáo viên tiếng Anh THPT chuyên nghiệp trên nền tảng MOES. Hãy nhận xét kết quả bài thi "
+        f"{'Đánh giá Đầu vào (Placement Test)' if test_group == 'placement' else 'Đánh giá Đầu ra (Assessment Test)'} của học sinh:\n"
+        f"- Listening: {l_score}/10\n"
+        f"- Language & Reading: {r_score}/10\n"
+        f"- Writing: {w_score}/10\n"
+        f"- Speaking: {s_score}/10\n"
+        f"- Điểm trung bình 4 kỹ năng: {avg_10}/10\n"
+        f"{compare_note}\n"
+        f"Viết nhận xét ngắn gọn bằng tiếng Việt (khoảng 3-4 câu, trình bày mạch lạc bằng gạch đầu dòng ngắn):\n"
+        f"1. Điểm mạnh nổi bật & kỹ năng cần cải thiện nhất.\n"
+        f"2. {'Lộ trình ưu tiên ôn tập 4 kỹ năng phù hợp mức điểm hiện tại.' if test_group == 'placement' else 'Đánh giá mức độ tiến bộ và mục tiêu luyện đề THPTQG tiếp theo.'}"
+    )
+
+    payload_body = {
+        "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+        "generationConfig": {"thinkingConfig": {"thinkingBudget": 0}},
+    }
+    try:
+        return await call_gemini_api(payload_body, timeout=20.0)
+    except Exception:
+        return _classify_four_skills_score(avg_10, test_group)
+
+
+def _build_four_skills_report(raw_store: dict) -> dict:
+    report = {}
+    for group in ("placement", "assessment"):
+        group_data = raw_store.get(group, {}) if isinstance(raw_store, dict) else {}
+        completed_scores = [
+            float(group_data[s]["score_10"])
+            for s in REQUIRED_FOUR_SKILLS
+            if s in group_data and group_data[s].get("score_10") is not None
+        ]
+        all_done = len(completed_scores) == 4
+        avg_10 = round(sum(completed_scores) / 4, 2) if all_done else None
+        report[group] = {
+            "skills": group_data,
+            "completed_count": len(completed_scores),
+            "total_skills": 4,
+            "all_completed": all_done,
+            "average_10": avg_10,
+            "classification": _classify_four_skills_score(avg_10, group) if all_done else "",
+            "ai_evaluation": raw_store.get(f"{group}_ai_eval", "") if all_done else "",
+        }
+
+    if report["placement"]["all_completed"] and report["assessment"]["all_completed"]:
+        diff = round(report["assessment"]["average_10"] - report["placement"]["average_10"], 2)
+        report["assessment"]["progress_delta"] = diff
+    return report
+
+@app.get("/api/tests/skill-summary")
+def get_four_skills_summary(request: Request, db: Session = Depends(get_db)):
+    user_id = _get_user_id_from_auth_header(request)
+    setting = db.query(SiteSetting).filter(SiteSetting.key == f"user_4skill_{user_id}").first()
+    raw_store = json.loads(setting.value) if setting else {}
+    return _build_four_skills_report(raw_store)
+
+
+@app.post("/api/tests/skill-result")
+async def save_four_skills_result(payload: SkillTestResultSchema, request: Request, db: Session = Depends(get_db)):
+    user_id = _get_user_id_from_auth_header(request)
+    group = payload.test_group.strip().lower()
+    skill = payload.skill.strip().lower()
+    if group not in ("placement", "assessment") or skill not in REQUIRED_FOUR_SKILLS:
+        raise HTTPException(status_code=400, detail="Nhóm bài thi hoặc kỹ năng không hợp lệ.")
+
+    key = f"user_4skill_{user_id}"
+    setting = db.query(SiteSetting).filter(SiteSetting.key == key).first()
+    raw_store = json.loads(setting.value) if setting else {}
+    raw_store.setdefault(group, {})
+    raw_store[group][skill] = {
+        "score_10": round(max(0.0, min(10.0, float(payload.score_10))), 2),
+        "lesson_id": payload.lesson_id,
+        "lesson_title": payload.lesson_title or "",
+        "updated_at": datetime.now().isoformat(),
+    }
+
+    # Khi hoàn thành đủ cả 4 kỹ năng -> gọi AI sinh nhận xét tổng hợp
+    completed_scores = [
+        float(raw_store[group][s]["score_10"])
+        for s in REQUIRED_FOUR_SKILLS
+        if s in raw_store[group] and raw_store[group][s].get("score_10") is not None
+    ]
+    if len(completed_scores) == 4:
+        avg_10 = round(sum(completed_scores) / 4, 2)
+        placement_scores = [
+            float(raw_store.get("placement", {}).get(s, {}).get("score_10"))
+            for s in REQUIRED_FOUR_SKILLS
+            if raw_store.get("placement", {}).get(s, {}).get("score_10") is not None
+        ]
+        placement_avg = round(sum(placement_scores) / 4, 2) if len(placement_scores) == 4 else None
+        raw_store[f"{group}_ai_eval"] = await _generate_four_skills_ai_evaluation(
+            group, raw_store[group], avg_10, placement_avg
+        )
+
+    if setting:
+        setting.value = json.dumps(raw_store, ensure_ascii=False)
+    else:
+        db.add(SiteSetting(key=key, value=json.dumps(raw_store, ensure_ascii=False)))
+    db.commit()
+    return _build_four_skills_report(raw_store)
+
+@app.post("/api/tests/skill-reset")
+def reset_four_skills_group(payload: SkillTestResetSchema, request: Request, db: Session = Depends(get_db)):
+    user_id = _get_user_id_from_auth_header(request)
+    group = payload.test_group.strip().lower()
+    if group not in ("placement", "assessment"):
+        raise HTTPException(status_code=400, detail="Nhóm bài thi không hợp lệ.")
+
+    key = f"user_4skill_{user_id}"
+    setting = db.query(SiteSetting).filter(SiteSetting.key == key).first()
+    raw_store = json.loads(setting.value) if setting else {}
+    raw_store[group] = {}
+    raw_store.pop(f"{group}_ai_eval", None)
+    if setting:
+        setting.value = json.dumps(raw_store, ensure_ascii=False)
+        db.commit()
+    return _build_four_skills_report(raw_store)
+
 #! ==========================================
 #! CHUỖI HỌC TẬP (STREAK)
 #! ==========================================
@@ -1021,7 +1209,8 @@ def delete_flashcard_topic(
 
 @app.post("/api/ai/speaking/evaluate")
 async def evaluate_speaking_audio(
-    audio: UploadFile = File(...),
+    audio: Optional[UploadFile] = File(None),
+    recognized_text: str = Form(""),
     prompt_text: str = Form(...),
     mode: str = Form("qa"),
     sample_answer: str = Form(""),
@@ -1033,42 +1222,63 @@ async def evaluate_speaking_audio(
     except jwt.PyJWTError:
         raise HTTPException(status_code=401, detail="Vui lòng đăng nhập để sử dụng chấm điểm Speaking AI.")
 
-    audio_bytes = await audio.read()
-    if not audio_bytes or len(audio_bytes) < 500:
-        raise HTTPException(status_code=400, detail="File ghi âm quá ngắn hoặc không có âm thanh.")
+    MAX_SPEAKING_MP3_BYTES = 10 * 1024 * 1024  # 10MB
+    audio_bytes = b""
+    mime_type = "audio/webm"
 
-    b64_audio = base64.b64encode(audio_bytes).decode("utf-8")
-    mime_type = (audio.content_type or "audio/webm").split(";")[0].strip()
-    
+    if audio and audio.filename:
+        ext = os.path.splitext(audio.filename)[1].lower()
+        ctype = (audio.content_type or "").split(";")[0].strip().lower()
+        if ext not in (".mp3", ".wav", ".m4a", ".ogg", ".webm") and not ctype.startswith("audio/"):
+            raise HTTPException(status_code=400, detail="Chỉ hỗ trợ nộp file âm thanh MP3/WAV/M4A.")
+        audio_bytes = await audio.read()
+        if len(audio_bytes) > MAX_SPEAKING_MP3_BYTES:
+            raise HTTPException(status_code=400, detail="File âm thanh nộp bài vượt quá 10MB.")
+        mime_type = "audio/mpeg" if (ext == ".mp3" or ctype in ("audio/mpeg", "audio/mp3")) else (ctype or "audio/webm")
+
+    clean_rec_text = recognized_text.strip()
+    if len(audio_bytes) < 500 and not clean_rec_text:
+        raise HTTPException(status_code=400, detail="File âm thanh quá ngắn hoặc chưa có nội dung bài nói.")
+
     eval_instruction = f"""
     Bạn là giám khảo chấm thi Speaking tiếng Anh (chuẩn THPT Quốc gia & IELTS) cho học sinh Việt Nam.
     - Chế độ bài thi: {"Đọc thành tiếng (Read Aloud)" if mode == "read_aloud" else "Trả lời câu hỏi / Trình bày (Q&A)"}
     - Đề bài / Văn bản gốc: "{prompt_text}"
     - Bài mẫu tham khảo: "{sample_answer}"
+    - Văn bản nhận diện bổ sung (nếu có): "{clean_rec_text}"
 
-    Hãy nghe kỹ đoạn ghi âm của học sinh và trả về DUY NHẤT 1 object JSON sạch với cấu trúc sau:
+    Quy tắc chấm điểm (Thang 10):
+    1. Nghe kỹ toàn bộ file âm thanh học sinh nộp lên. Nếu file im lặng, chỉ có tiếng ồn hoặc không nói tiếng Anh liên quan đề bài, chấm "score": 0.0.
+    2. Chép lại chính xác lời nói của học sinh vào "transcript".
+    3. Đánh giá chi tiết phát âm (từ sai, âm cuối), ngữ điệu, độ trôi chảy, ngữ pháp, từ vựng và mức độ trả lời đủ ý của đề bài vào "pronunciation_feedback".
+    4. Trả về DUY NHẤT 1 object JSON sạch:
     {{
-        "transcript": "Chép lại chính xác những gì học sinh đã nói bằng tiếng Anh (nếu không nghe rõ ghi '[Không rõ âm thanh]')",
+        "transcript": "Nội dung tiếng Anh học sinh đã nói",
         "score": 8.0,
-        "pronunciation_feedback": "Nhận xét chi tiết bằng tiếng Việt về phát âm từng từ (chỉ rõ từ nào phát âm sai/thiếu âm cuối), ngữ điệu, độ trôi chảy và mức độ bám sát đề bài.",
+        "pronunciation_feedback": "Nhận xét chi tiết bằng tiếng Việt",
         "improved_answer": "Gợi ý câu trả lời tự nhiên, chuẩn xác hơn bằng tiếng Anh"
     }}
-    Lưu ý: "score" là số thực thang điểm từ 0.0 đến 10.0.
     """
 
+    parts = [{"text": eval_instruction}]
+    if len(audio_bytes) >= 500:
+        b64_audio = base64.b64encode(audio_bytes).decode("utf-8")
+        parts.append({"inlineData": {"mimeType": mime_type, "data": b64_audio}})
+
     payload_body = {
-        "contents": [{
-            "role": "user",
-            "parts": [
-                {"text": eval_instruction},
-                {"inlineData": {"mimeType": mime_type, "data": b64_audio}}
-            ]
-        }],
+        "contents": [{"role": "user", "parts": parts}],
         "generationConfig": {"response_mime_type": "application/json"}
     }
 
     try:
-        raw_res = await call_gemini_api(payload_body, timeout=45.0)
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={GEMINI_API_KEY}"
+        async with httpx.AsyncClient() as client:
+            res = await client.post(url, json=payload_body, timeout=45.0)
+            if res.status_code == 200 and "candidates" in res.json():
+                raw_res = res.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
+            else:
+                raw_res = await call_gemini_api(payload_body, timeout=45.0)
+
         start_idx = raw_res.find("{")
         end_idx = raw_res.rfind("}")
         if start_idx != -1 and end_idx != -1:
@@ -1078,8 +1288,7 @@ async def evaluate_speaking_audio(
         raise http_e
     except Exception as e:
         print("❌ Lỗi chấm Speaking AI:", str(e))
-        raise HTTPException(status_code=500, detail="Không thể phân tích giọng nói lúc này. Vui lòng thử lại.")
-
+        raise HTTPException(status_code=500, detail="Không thể phân tích file âm thanh lúc này. Vui lòng thử lại.")
 
 
 #! ==========================================
@@ -1935,7 +2144,8 @@ async def create_lesson(
     quiz_data_json = None
     actual_question_count = question_count
 
-    if lesson_type in ("exercise", "placement", "skill_practice", "assessment", "thptqg"):
+    is_grammar_exercise = (lesson_type == "theory" and keywords.strip().lower() == "grammar")
+    if lesson_type in ("exercise", "placement", "skill_practice", "assessment", "thptqg") or is_grammar_exercise:
         main_ext = os.path.splitext(file.filename or "")[1].lower() if has_main_file else ""
         is_main_audio = has_main_file and (
             (file.content_type and file.content_type.startswith("audio/"))
@@ -2069,7 +2279,11 @@ async def retry_extract_lesson_quiz(
         lambda: service.files().get_media(fileId=db_lesson.document.drive_file_id).execute()
     )
     extracted_text = _extract_text_from_bytes(file_bytes, db_lesson.document.file_name)
-    effective_ex_type = "thptqg" if (db_lesson.type == "thptqg" or db_lesson.keywords == "mock-test") else (exercise_type or "mixed")
+    effective_ex_type = (
+        "thptqg"
+        if (db_lesson.type == "thptqg" or db_lesson.keywords == "mock-test")
+        else (exercise_type or "mixed")
+    )
     parsed_items = await _parse_quiz_with_chunking(extracted_text, effective_ex_type)
 
     old_items = json.loads(db_lesson.quiz_data or "[]")
@@ -2097,6 +2311,7 @@ async def update_lesson(
     level: str = Form(...),
     summary: str = Form(""),
     keywords: str = Form(""),
+    time_limit: Optional[int] = Form(None),
     content: Optional[str] = Form(None),
     quiz_data: Optional[str] = Form(None),
     file: Optional[UploadFile] = File(None),
@@ -2111,6 +2326,8 @@ async def update_lesson(
     db_lesson.level = level
     db_lesson.summary = summary
     db_lesson.keywords = keywords
+    if time_limit is not None:
+        db_lesson.time_limit = time_limit
     if content is not None:
         db_lesson.content = content
     if quiz_data is not None:
