@@ -2077,8 +2077,6 @@ async def _parse_quiz_with_chunking(extracted_text: str, exercise_type: str) -> 
 
     for idx, items in enumerate(chunk_results):
         for item in items:
-            if idx > 0 and item.get("type") == "listening":
-                continue
             if item.get("type") in ("question", "writing"):
                 q_text = (item.get("question") or "").strip()
                 num_match = re.search(r'(?:Question|Câu)?\s*(\d{1,2})\b', q_text, flags=re.I)
@@ -2115,7 +2113,6 @@ async def _parse_quiz_with_chunking(extracted_text: str, exercise_type: str) -> 
             merged.append(item)
     return await _enrich_explanations_with_ai(merged)
 
-
 @app.post("/api/lessons")
 async def create_lesson(
     title: str = Form(...),
@@ -2127,6 +2124,7 @@ async def create_lesson(
     question_count: Optional[int] = Form(None),
     exercise_type: Optional[str] = Form("mixed"),
     preuploaded_audio_url: str = Form(""),
+    preuploaded_audio_urls: str = Form("[]"),
     file: Optional[UploadFile] = File(None),
     audio_file: Optional[UploadFile] = File(None),
     admin_id: int = Depends(get_admin_user),
@@ -2134,9 +2132,16 @@ async def create_lesson(
 ):
     has_main_file = bool(file and file.filename)
     has_audio_file = bool(audio_file and audio_file.filename)
-    uploaded_audio_url = preuploaded_audio_url.strip()
 
-    if not has_main_file and not has_audio_file and not uploaded_audio_url:
+    try:
+        audio_urls = [u.strip() for u in json.loads(preuploaded_audio_urls or "[]") if str(u).strip()]
+    except Exception:
+        audio_urls = []
+
+    if preuploaded_audio_url.strip() and preuploaded_audio_url.strip() not in audio_urls:
+        audio_urls.insert(0, preuploaded_audio_url.strip())
+
+    if not has_main_file and not has_audio_file and not audio_urls:
         raise HTTPException(status_code=400, detail="Vui lòng chọn ít nhất 1 file tài liệu hoặc file âm thanh.")
 
     file_bytes = b""
@@ -2148,7 +2153,7 @@ async def create_lesson(
             file_bytes = await file.read()
             validate_upload(file.filename, file.content_type, len(file_bytes))
 
-        if has_audio_file and not uploaded_audio_url:
+        if has_audio_file and not audio_urls:
             audio_bytes = await audio_file.read()
             validate_upload(audio_file.filename, audio_file.content_type, len(audio_bytes))
             audio_res = await asyncio.to_thread(
@@ -2157,11 +2162,41 @@ async def create_lesson(
                 audio_file.filename,
                 audio_file.content_type or "audio/mpeg",
             )
-            uploaded_audio_url = f"/api/audio/{audio_res['drive_file_id']}"
+            audio_urls.append(f"/api/audio/{audio_res['drive_file_id']}")
             if not has_main_file:
                 upload_res = audio_res
     except DriveServiceError as d_err:
         raise HTTPException(status_code=400, detail=str(d_err))
+
+    def _attach_audio_urls_to_items(items_list: list, urls: list) -> list:
+        if not urls:
+            return items_list
+        listening_indices = [i for i, it in enumerate(items_list) if it.get("type") == "listening"]
+        remaining_urls = []
+        for idx_u, u in enumerate(urls):
+            if idx_u < len(listening_indices):
+                items_list[listening_indices[idx_u]]["audio_url"] = u
+            else:
+                remaining_urls.append(u)
+
+        if not remaining_urls:
+            return items_list
+
+        # Nếu file đề chưa có sẵn khối listening, tự chèn vào trước từng khối passage (Part 1, Part 2...)
+        passage_indices = [i for i, it in enumerate(items_list) if it.get("type") == "passage"]
+        inserted_offset = 0
+        for idx_r, u in enumerate(remaining_urls):
+            new_block = {"type": "listening", "audio_url": u, "transcript": "", "max_plays": 2}
+            if idx_r < len(passage_indices):
+                pos = passage_indices[idx_r] + inserted_offset
+                items_list.insert(pos, new_block)
+                inserted_offset += 1
+            elif idx_r == 0 and not listening_indices:
+                items_list.insert(0, new_block)
+                inserted_offset += 1
+            else:
+                items_list.append(new_block)
+        return items_list
 
     quiz_data_json = None
     actual_question_count = question_count
@@ -2174,7 +2209,7 @@ async def create_lesson(
             or main_ext in (".mp3", ".wav", ".m4a", ".ogg")
         )
 
-        if is_main_audio or (not has_main_file and (has_audio_file or uploaded_audio_url)):
+        if is_main_audio or (not has_main_file and (has_audio_file or audio_urls)):
             if has_main_file and not upload_res:
                 try:
                     upload_res = await asyncio.to_thread(
@@ -2185,9 +2220,9 @@ async def create_lesson(
                     )
                 except DriveServiceError as d_err:
                     raise HTTPException(status_code=400, detail=str(d_err))
-            direct_url = uploaded_audio_url or f"/api/audio/{upload_res['drive_file_id']}"
+            final_urls = audio_urls or [f"/api/audio/{upload_res['drive_file_id']}"]
             quiz_data_json = json.dumps(
-                [{"type": "listening", "audio_url": direct_url, "transcript": "", "max_plays": 2}],
+                [{"type": "listening", "audio_url": u, "transcript": "", "max_plays": 2} for u in final_urls],
                 ensure_ascii=False,
             )
             actual_question_count = 0
@@ -2217,26 +2252,11 @@ async def create_lesson(
 
             if isinstance(ai_out, Exception):
                 ai_warning = "AI đang quá tải nên hệ thống đã lưu sẵn file lên Drive. Hãy mở 'Sửa đề' và bấm 'AI bóc đề lại'."
-                fallback_items = []
-                if uploaded_audio_url:
-                    fallback_items.append({"type": "listening", "audio_url": uploaded_audio_url, "transcript": "", "max_plays": 2})
+                fallback_items = [{"type": "listening", "audio_url": u, "transcript": "", "max_plays": 2} for u in audio_urls]
                 quiz_data_json = json.dumps(fallback_items, ensure_ascii=False)
                 actual_question_count = 0
             else:
-                parsed_items = ai_out
-                if uploaded_audio_url:
-                    has_listening_block = False
-                    for item in parsed_items:
-                        if item.get("type") == "listening":
-                            item["audio_url"] = uploaded_audio_url
-                            has_listening_block = True
-                    if not has_listening_block:
-                        parsed_items.insert(0, {
-                            "type": "listening",
-                            "audio_url": uploaded_audio_url,
-                            "transcript": "",
-                            "max_plays": 2,
-                        })
+                parsed_items = _attach_audio_urls_to_items(ai_out, audio_urls)
                 quiz_data_json = json.dumps(parsed_items, ensure_ascii=False)
                 actual_question_count = sum(1 for item in parsed_items if item.get("type") not in ("passage", "listening"))
 
@@ -2309,15 +2329,24 @@ async def retry_extract_lesson_quiz(
     parsed_items = await _parse_quiz_with_chunking(extracted_text, effective_ex_type)
 
     old_items = json.loads(db_lesson.quiz_data or "[]")
-    old_audio = next((i.get("audio_url") for i in old_items if i.get("type") == "listening" and i.get("audio_url")), "")
-    if old_audio:
-        has_l = False
-        for item in parsed_items:
-            if item.get("type") == "listening":
-                item["audio_url"] = old_audio
-                has_l = True
-        if not has_l:
-            parsed_items.insert(0, {"type": "listening", "audio_url": old_audio, "transcript": "", "max_plays": 2})
+    old_audios = [i.get("audio_url") for i in old_items if i.get("type") == "listening" and i.get("audio_url")]
+    if old_audios:
+        listening_indices = [i for i, it in enumerate(parsed_items) if it.get("type") == "listening"]
+        passage_indices = [i for i, it in enumerate(parsed_items) if it.get("type") == "passage"]
+        inserted_offset = 0
+        for idx_a, url in enumerate(old_audios):
+            if idx_a < len(listening_indices):
+                parsed_items[listening_indices[idx_a]]["audio_url"] = url
+            else:
+                new_block = {"type": "listening", "audio_url": url, "transcript": "", "max_plays": 2}
+                if idx_a < len(passage_indices):
+                    parsed_items.insert(passage_indices[idx_a] + inserted_offset, new_block)
+                    inserted_offset += 1
+                elif idx_a == 0 and not listening_indices:
+                    parsed_items.insert(0, new_block)
+                    inserted_offset += 1
+                else:
+                    parsed_items.append(new_block)
 
     db_lesson.quiz_data = json.dumps(parsed_items, ensure_ascii=False)
     db_lesson.question_count = sum(1 for i in parsed_items if i.get("type") not in ("passage", "listening"))

@@ -1394,11 +1394,11 @@ function showUploadForm(event) {
             </div>
 
             <div id="listening-audio-upload-group" style="display:none; margin-top:14px; padding-top:12px; border-top:1px dashed var(--primary-border);">
-                <label class="custom-quiz-label" for="upload-listening-audio">🎧 File âm thanh bài nghe (MP3 / WAV / M4A)</label>
-                <input type="file" id="upload-listening-audio" class="form-control" accept=".mp3,.wav,.m4a,.ogg,audio/*">
+                <label class="custom-quiz-label" for="upload-listening-audio">🎧 File âm thanh bài nghe (Chọn 1 hoặc nhiều file MP3 cho Part 1, Part 2...)</label>
+                <input type="file" id="upload-listening-audio" class="form-control" multiple accept=".mp3,.wav,.m4a,.ogg,audio/*">
                 <div id="audioSelectedPreview" style="margin-top:6px; color:var(--accent); font-size:0.84rem; font-weight:600;"></div>
                 <div style="margin-top:4px; font-size:0.78rem; color:var(--text-muted);">
-                    * Tải kèm file âm thanh tại đây để gắn tự động vào đề Listening (bỏ trống nếu dùng giọng đọc AI từ Transcript).
+                    * Giữ phím <b>Ctrl</b> (hoặc <b>Command</b>) để chọn cùng lúc nhiều file nghe theo thứ tự Part 1, Part 2...
                 </div>
             </div>
         </div>
@@ -1429,10 +1429,9 @@ function showUploadForm(event) {
 
     document.getElementById("upload-listening-audio")?.addEventListener("change", (e) => {
         const preview = document.getElementById("audioSelectedPreview");
-        if (e.target.files && e.target.files[0]) {
-            const f = e.target.files[0];
-            const sizeMb = (f.size / (1024 * 1024)).toFixed(2);
-            preview.textContent = `🎵 Đã chọn Audio: ${f.name} (${sizeMb} MB)`;
+        const files = Array.from(e.target.files || []);
+        if (files.length > 0) {
+            preview.textContent = `🎵 Đã chọn ${files.length} file Audio: ` + files.map((f, i) => `Part ${i + 1}: ${f.name}`).join(" | ");
         } else {
             preview.textContent = "";
         }
@@ -1660,6 +1659,13 @@ async function uploadAudioForEditorItem(idx, fileInput) {
     }
 }
 
+function moveQuizEditorItem(idx, direction) {
+    const target = idx + direction;
+    if (target < 0 || target >= editingQuizItems.length) return;
+    [editingQuizItems[idx], editingQuizItems[target]] = [editingQuizItems[target], editingQuizItems[idx]];
+    renderQuizEditorList();
+}
+
 function renderQuizEditorList() {
     const container = document.getElementById("quiz-visual-editor-list");
     if (!container) return;
@@ -1669,16 +1675,27 @@ function renderQuizEditorList() {
         return;
     }
 
+    const renderHeaderControls = (idx) => `
+        <div style="display:flex; gap:5px; align-items:center;">
+            <button type="button" class="btn btn-sm btn-secondary" ${idx === 0 ? 'disabled' : ''} onclick="moveQuizEditorItem(${idx}, -1)" title="Đẩy lên trên">⬆️</button>
+            <button type="button" class="btn btn-sm btn-secondary" ${idx === editingQuizItems.length - 1 ? 'disabled' : ''} onclick="moveQuizEditorItem(${idx}, 1)" title="Đẩy xuống dưới">⬇️</button>
+            <button type="button" class="btn btn-sm btn-danger" onclick="removeQuizEditorItem(${idx})">🗑️ Xóa</button>
+        </div>
+    `;
+
     let questionNumber = 1;
+    let listeningNumber = 1;
+
     container.innerHTML = editingQuizItems.map((item, idx) => {
         const type = item.type || (item.options ? 'question' : 'writing');
 
         if (type === 'listening') {
+            const currentListening = listeningNumber++;
             return `
                 <div class="quiz-editor-item">
                     <div class="quiz-editor-item-header">
-                        <span class="quiz-editor-badge listening">🎧 Khối Bài Nghe (Listening Audio / Script)</span>
-                        <button type="button" class="btn btn-sm btn-danger" onclick="removeQuizEditorItem(${idx})">🗑️ Xóa</button>
+                        <span class="quiz-editor-badge listening">🎧 Khối Bài Nghe #${currentListening} (Listening Audio / Script)</span>
+                        ${renderHeaderControls(idx)}
                     </div>
                     <div style="display:grid; grid-template-columns: 2fr 1fr; gap:10px; margin-bottom:10px;">
                         <div>
@@ -1691,7 +1708,7 @@ function renderQuizEditorList() {
                         </div>
                     </div>
                     <div style="margin-bottom:10px;">
-                        <input type="file" accept=".mp3,.wav,.m4a,.ogg" onchange="uploadAudioForEditorItem(${idx}, this)" style="font-size:0.82rem;">
+                        <input type="file" accept=".mp3,.wav,.m4a,.ogg,audio/*" onchange="uploadAudioForEditorItem(${idx}, this)" style="font-size:0.82rem;">
                         <span id="audio-upload-status-${idx}" style="font-size:0.8rem; color:var(--primary); margin-left:8px;"></span>
                     </div>
                     <div>
@@ -1708,7 +1725,7 @@ function renderQuizEditorList() {
                 <div class="quiz-editor-item">
                     <div class="quiz-editor-item-header">
                         <span class="quiz-editor-badge speaking">🎙️ ${currentLabel} (Luyện nói / Speaking AI)</span>
-                        <button type="button" class="btn btn-sm btn-danger" onclick="removeQuizEditorItem(${idx})">🗑️ Xóa</button>
+                        ${renderHeaderControls(idx)}
                     </div>
                     <div style="margin-bottom:10px;">
                         <label class="custom-quiz-label">Hình thức chấm điểm:</label>
@@ -1734,7 +1751,7 @@ function renderQuizEditorList() {
                 <div class="quiz-editor-item">
                     <div class="quiz-editor-item-header">
                         <span class="quiz-editor-badge passage">📖 Đoạn văn đọc hiểu</span>
-                        <button type="button" class="btn btn-sm btn-danger" onclick="removeQuizEditorItem(${idx})">🗑️ Xóa</button>
+                        ${renderHeaderControls(idx)}
                     </div>
                     <textarea class="form-control" rows="5" placeholder="Nhập nội dung đoạn văn..." oninput="editingQuizItems[${idx}].content = this.value">${escapeHtml(item.content || '')}</textarea>
                 </div>
@@ -1749,7 +1766,7 @@ function renderQuizEditorList() {
                 <div class="quiz-editor-item">
                     <div class="quiz-editor-item-header">
                         <span class="quiz-editor-badge writing">✍️ ${currentLabel} (Tự luận / Viết)</span>
-                        <button type="button" class="btn btn-sm btn-danger" onclick="removeQuizEditorItem(${idx})">🗑️ Xóa</button>
+                        ${renderHeaderControls(idx)}
                     </div>
                     <div style="margin-bottom: 10px;">
                         <label class="custom-quiz-label">Đề bài:</label>
@@ -1781,7 +1798,7 @@ function renderQuizEditorList() {
             <div class="quiz-editor-item">
                 <div class="quiz-editor-item-header">
                     <span class="quiz-editor-badge">📝 ${currentLabel} (Trắc nghiệm)</span>
-                    <button type="button" class="btn btn-sm btn-danger" onclick="removeQuizEditorItem(${idx})">🗑️ Xóa</button>
+                    ${renderHeaderControls(idx)}
                 </div>
                 <div style="margin-bottom: 10px;">
                     <label class="custom-quiz-label">Nội dung câu hỏi:</label>
@@ -1836,11 +1853,14 @@ function addQuizEditorItem(type) {
         });
     }
     renderQuizEditorList();
+    const listEl = document.getElementById("quiz-visual-editor-list");
+    listEl?.lastElementChild?.scrollIntoView({ behavior: "smooth", block: "center" });
 }
 
 function removeQuizEditorItem(idx) {
     if (!confirm("Xóa mục này khỏi đề bài?")) return;
     editingQuizItems.splice(idx, 1);
+    renderQuizEditorList();
     renderQuizEditorList();
 }
 
@@ -1856,7 +1876,7 @@ async function submitSaveLesson(isEdit = false) {
     const fileInput = document.getElementById("upload-file");
     const file = fileInput?.files[0];
     const audioInput = document.getElementById("upload-listening-audio");
-    const audioFile = audioInput?.files[0];
+    const audioFiles = Array.from(audioInput?.files || []);
 
     if (isEdit) {
         title = document.getElementById("upload-title")?.value.trim() || title;
@@ -1909,19 +1929,26 @@ async function submitSaveLesson(isEdit = false) {
     const isMainFileAudio = Boolean(
         file && (file.type.startsWith("audio/") || /\.(mp3|wav|m4a|ogg)$/i.test(file.name))
     );
-    const targetAudioFile = audioFile || (!isEdit && isMainFileAudio ? file : null);
+    const targetAudioFiles = audioFiles.length > 0
+        ? audioFiles
+        : (!isEdit && isMainFileAudio && file ? [file] : []);
 
     if (file && !(!isEdit && isMainFileAudio)) {
         formData.append("file", file);
     }
 
-    if (!isEdit && targetAudioFile) {
-        if (btn) { btn.disabled = true; btn.innerText = "🎵 Đang tải file âm thanh lên Drive..."; }
+    if (!isEdit && targetAudioFiles.length > 0) {
+        if (btn) { btn.disabled = true; btn.innerText = `🎵 Đang tải ${targetAudioFiles.length} file âm thanh lên Drive...`; }
         try {
-            const audioRes = await uploadFileSmartToDrive(targetAudioFile, (msg) => {
-                showUploadFormMessage(msg, false);
-            });
-            formData.append("preuploaded_audio_url", audioRes.audio_url);
+            const uploadedAudioUrls = [];
+            for (let i = 0; i < targetAudioFiles.length; i++) {
+                const af = targetAudioFiles[i];
+                const audioRes = await uploadFileSmartToDrive(af, (msg) => {
+                    showUploadFormMessage(`[File ${i + 1}/${targetAudioFiles.length}] ${msg}`, false);
+                });
+                uploadedAudioUrls.push(audioRes.audio_url);
+            }
+            formData.append("preuploaded_audio_urls", JSON.stringify(uploadedAudioUrls));
         } catch (audioErr) {
             showUploadFormMessage(`❌ Lỗi tải Audio: ${audioErr.message}`, true);
             if (btn) { btn.disabled = false; btn.innerText = "🚀 Xác nhận lưu dữ liệu"; }
