@@ -190,10 +190,11 @@ async function switchLessonView(lessonId) {
                 }
 
                 // Nếu là chuyên đề ngữ pháp cũ chưa bóc câu hỏi từ file
+                const isVocabTopic = String(lesson.keywords || "").toLowerCase().trim() === "vocab";
                 viewport.innerHTML = `
                     <div class="exam-lobby-wrapper">
                         <div class="exam-lobby-header">
-                            <div class="exam-lobby-badge">📐 Chuyên đề Ngữ pháp • Bài tập luyện tập</div>
+                            <div class="exam-lobby-badge">${isVocabTopic ? '🔤 Chuyên đề Từ vựng • Bài tập luyện tập' : '📐 Chuyên đề Ngữ pháp • Bài tập luyện tập'}</div>
                             <h1 class="exam-lobby-title">${escapeHtml(lesson.title)}</h1>
                         </div>
                         <div class="exam-lobby-body" style="text-align:center;">
@@ -755,9 +756,8 @@ let cachedFourSkillsReport = null;
 
 function isGrammarExerciseLesson(lesson) {
     if (!lesson) return false;
-    const kw = String(lesson.keywords || "").toLowerCase().trim();
     const isThptqg = normalizeLessonCategory(lesson.level) === "on-thptqg" || lesson.type === "thptqg";
-    return !isThptqg && lesson.type === "theory" && kw !== "vocab";
+    return !isThptqg && lesson.type === "theory";
 }
 
 function isInteractiveExerciseLesson(lesson) {
@@ -1207,7 +1207,7 @@ async function renderCategoryViewport(section, gradeId, subId) {
                                 ${escapeHtml(item.title)}
                             </div>
                             <div style="font-size:0.83rem; color:var(--text-muted); line-height:1.45;">
-                                ${escapeHtml(item.summary) || (isGrammarEx ? "Bài tập thực hành chuyên đề ngữ pháp." : (isTest ? "Nhấn để xem cấu trúc đề và bắt đầu làm bài." : "Nhấn để xem nội dung chi tiết."))}
+                                ${escapeHtml(item.summary) || (isGrammarEx ? (subId === "vocab" ? "Bài tập thực hành chuyên đề từ vựng." : "Bài tập thực hành chuyên đề ngữ pháp.") : (isTest ? "Nhấn để xem cấu trúc đề và bắt đầu làm bài." : "Nhấn để xem nội dung chi tiết."))}
                             </div>
                         </div>
                         <div style="display:flex; justify-content:space-between; align-items:center; padding-top:8px; border-top:1px solid var(--border-color);">
@@ -1274,7 +1274,7 @@ function onUploadTypeChange() {
             subGroup.style.display = "block";
             subSelect.innerHTML = `
                 <option value="grammar">📐 Ngữ pháp (Bài tập)</option>
-                <option value="vocab">🔤 Từ vựng</option>
+                <option value="vocab">🔤 Từ vựng (Bài tập)</option>
             `;
         } else if (val === "skill_practice") {
             subGroup.style.display = "block";
@@ -1296,7 +1296,7 @@ function onUploadTypeChange() {
     }
 
     const subVal = subSelect?.value || "";
-    const showExBlock = isTestLessonType(val) || (val === "theory" && subVal === "grammar");
+    const showExBlock = isTestLessonType(val) || val === "theory";
     if (exBlock) exBlock.style.display = showExBlock ? "block" : "none";
 
     const exSel = document.getElementById("upload-exercise-type");
@@ -1304,16 +1304,14 @@ function onUploadTypeChange() {
     if (timeInput) {
         timeInput.value = (val === "thptqg") ? 50 : 15;
     }
-    if (exSel) {
-        if (val === "thptqg") {
-            exSel.value = "thptqg";
-        } else if (subVal === "language-reading" || (val === "theory" && subVal === "grammar")) {
-            exSel.value = "mixed";
-        } else if (["reading", "speaking", "listening", "writing"].includes(subVal)) {
-            exSel.value = subVal;
-        } else {
-            exSel.value = "mixed";
-        }
+    if (val === "thptqg") {
+        exSel.value = "thptqg";
+    } else if (subVal === "language-reading" || val === "theory") {
+        exSel.value = "mixed";
+    } else if (["reading", "speaking", "listening", "writing"].includes(subVal)) {
+        exSel.value = subVal;
+    } else {
+        exSel.value = "mixed";
     }
 
     if (typeof toggleListeningAudioUploadField === "function") {
@@ -1367,7 +1365,7 @@ function showUploadForm(event) {
                     const lType=document.getElementById('upload-lesson-type')?.value; 
                     const exBlock=document.getElementById('exercise-settings-block'); 
                     if(exBlock){ 
-                        exBlock.style.display=(isTestLessonType(lType)||(lType==='theory'&&this.value==='grammar'))?'block':'none'; 
+                        exBlock.style.display=(isTestLessonType(lType)||lType==='theory')?'block':'none'; 
                     } 
                     if(exSel){ 
                         exSel.value=(lType==='thptqg')?'thptqg':(['reading','speaking','listening','writing'].includes(this.value)?this.value:'mixed'); 
@@ -1880,7 +1878,7 @@ async function submitSaveLesson(isEdit = false) {
     const rawLevel = document.getElementById("upload-lesson-level")?.value || "Lớp 10";
     const selectedLevel = (!isEdit && lessonType === "thptqg") ? "Ôn THPTQG" : rawLevel;
     const finalLessonType = (!isEdit && lessonType === "thptqg" && subCat === "theory") ? "theory" : lessonType;
-    const isExerciseMode = isTestLessonType(finalLessonType) || (finalLessonType === "theory" && subCat.trim().toLowerCase() === "grammar");
+    const isExerciseMode = isTestLessonType(finalLessonType) || finalLessonType === "theory";
 
     formData.append("title", title);
     formData.append("level", selectedLevel);

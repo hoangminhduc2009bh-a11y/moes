@@ -2144,8 +2144,8 @@ async def create_lesson(
     quiz_data_json = None
     actual_question_count = question_count
 
-    is_grammar_exercise = (lesson_type == "theory" and keywords.strip().lower() != "vocab")
-    if lesson_type in ("exercise", "placement", "skill_practice", "assessment", "thptqg") or is_grammar_exercise:
+    is_theory_exercise = (lesson_type == "theory")
+    if lesson_type in ("exercise", "placement", "skill_practice", "assessment", "thptqg") or is_theory_exercise:
         main_ext = os.path.splitext(file.filename or "")[1].lower() if has_main_file else ""
         is_main_audio = has_main_file and (
             (file.content_type and file.content_type.startswith("audio/"))
