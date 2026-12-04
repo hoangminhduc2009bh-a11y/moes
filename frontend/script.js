@@ -756,7 +756,8 @@ let cachedFourSkillsReport = null;
 function isGrammarExerciseLesson(lesson) {
     if (!lesson) return false;
     const kw = String(lesson.keywords || "").toLowerCase().trim();
-    return lesson.type === "theory" && kw === "grammar";
+    const isThptqg = normalizeLessonCategory(lesson.level) === "on-thptqg" || lesson.type === "thptqg";
+    return !isThptqg && lesson.type === "theory" && kw !== "vocab";
 }
 
 function isInteractiveExerciseLesson(lesson) {
