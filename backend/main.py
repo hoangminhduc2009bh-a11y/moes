@@ -1946,24 +1946,23 @@ def _fast_regex_parse_quiz(extracted_text: str) -> list:
     exp_map = _extract_key_explanations_map(key_text)
 
     sections = re.split(
-        r'(?=(?:^|\n)\s*(?:Read the following|Mark the letter|SECTION\s+[A-Z0-9]+|PART\s+[IVX0-9]+|Part\s+[IVX0-9]+))',
+        r'(?=(?:^|\n)\s*(?:Read the following|Mark the letter|Choose the (?:best|correct)|SECTION\s+[A-Z0-9]+|PART\s+[IVX0-9]+|Part\s+[IVX0-9]+))',
         body_text,
         flags=re.I,
     )
 
     items = []
-    has_q_prefix = len(re.findall(r'\b(?:Question|Câu)\s*\d{1,2}\b', body_text, flags=re.I)) >= 3
-    if has_q_prefix:
-        q_header = r'(?:(?:^|\n|\||\s+)(?:\[\[HIGHLIGHTED_ANSWER:\s*)?(?:Question|Câu)\s*(\d{1,2})\s*(?:\]\])?(?:\s*[\.\:\)]|\s+(?=[A-Z0-9_"\'\(\[\n\r\t])))'
-    else:
-        q_header = r'(?:(?:^|\n)\s*(?:\[\[HIGHLIGHTED_ANSWER:\s*)?(\d{1,2})\s*(?:\]\])?\s*[\.\:\)])'
-
-    q_pattern = re.compile(rf'{q_header}(.*?)(?=(?:{q_header}|\Z))', flags=re.S | re.I)
+    q_prefix_header = r'(?:(?:^|\n|\||\s+)(?:\[\[HIGHLIGHTED_ANSWER:\s*)?(?:Question|Câu)\s*(\d{1,2})\s*(?:\]\])?(?:\s*[\.\:\)]|\s+(?=[A-Z0-9_"\'\(\[\n\r\t])))'
+    num_only_header = r'(?:(?:^|\n)\s*(?:\[\[HIGHLIGHTED_ANSWER:\s*)?([1-4]?\d|50)\s*(?:\]\])?\s*[\.\:\)]\s+)'
 
     for sec in sections:
         sec = sec.strip()
         if not sec:
             continue
+
+        sec_has_q_prefix = bool(re.search(r'(?:^|\n|\||\s+)(?:Question|Câu)\s*\d{1,2}\b', sec, flags=re.I))
+        active_header = q_prefix_header if sec_has_q_prefix else num_only_header
+        q_pattern = re.compile(rf'{active_header}(.*?)(?=(?:{active_header}|\Z))', flags=re.S | re.I)
 
         q_matches = list(q_pattern.finditer(sec))
         if not q_matches:
@@ -1996,7 +1995,6 @@ def _fast_regex_parse_quiz(extracted_text: str) -> list:
             items.extend(_parse_single_question_block(q_num, raw_block, answer_map, exp_map))
 
     return items
-
 
 async def _parse_quiz_with_chunking(extracted_text: str, exercise_type: str) -> list:
     if exercise_type in ("mixed", "reading", "thptqg"):
