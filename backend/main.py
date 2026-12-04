@@ -1830,18 +1830,32 @@ async def _enrich_explanations_with_ai(items: list) -> list:
     return items
 
 
+SECTION_INSTRUCTION_RE = re.compile(
+    r'(?:<u>)?\s*(?:Circle the letter|Choose the (?:best|correct) answer|Mark the letter|Read the following|Complete the following|Fill in each|SECTION\s+[A-Z0-9]+|PART\s+[IVX0-9]+|Part\s+[IVX0-9]+)\b.*',
+    flags=re.S | re.I,
+)
+
+
+def _strip_trailing_instruction(text: str) -> str:
+    """Cắt bỏ phần tiêu đề/hướng dẫn của section kế tiếp nếu bị dính vào cuối câu hoặc đáp án D."""
+    m = SECTION_INSTRUCTION_RE.search(text)
+    if m and m.start() > 0:
+        return text[:m.start()].rstrip()
+    return text.strip()
+
+
 def _find_true_option_a_split(block: str):
-    """Tìm vị trí bắt đầu phương án A. thật sự (có B. theo sau), bỏ qua A. giả nằm trong đề bài."""
+    """Tìm vị trí bắt đầu phương án A. đầu tiên có B. theo sau (bỏ qua (A) trong ngoặc hoặc A. giả)."""
     candidates = list(
-        re.finditer(r'(?:^|\n|\t|\||(?<!ANSWER:)\s+)(?=(?:\[\[HIGHLIGHTED_ANSWER:\s*)?A\s*[\.\)]\s*)', block)
+        re.finditer(r'(?:^|\n|\t|\||(?<!ANSWER:)(?<!\()\s+)(?=(?:\[\[HIGHLIGHTED_ANSWER:\s*)?A\s*[\.\)]\s*(?!\s*,))', block)
     )
     valid = [
         m for m in candidates
-        if re.search(r'(?:^|\n|\t|\||(?<!ANSWER:)\s+)(?:\[\[HIGHLIGHTED_ANSWER:\s*)?B\s*[\.\)]\s*', block[m.end():])
+        if re.search(r'(?:^|\n|\t|\||(?<!ANSWER:)(?<!\()\s+)(?:\[\[HIGHLIGHTED_ANSWER:\s*)?B\s*[\.\)]\s*(?!\s*,)', block[m.end():])
     ]
     if not valid:
         return None
-    chosen = valid[-1]
+    chosen = valid[0]
     return block[:chosen.start()], block[chosen.start():]
 
 
@@ -1857,6 +1871,7 @@ def _parse_single_question_block(
 
     while pending:
         curr_num, block = pending.pop(0)
+        block = _strip_trailing_instruction(block)
         split_res = _find_true_option_a_split(block)
 
         if not split_res:
@@ -1890,11 +1905,12 @@ def _parse_single_question_block(
         q_stem = q_stem.replace("[[HIGHLIGHTED_ANSWER:", "").replace("]]", "").strip()
 
         raw_opts = re.split(
-            r'(?:^|\n|\t|\||(?<!ANSWER:)\s+)(?=(?:\[\[HIGHLIGHTED_ANSWER:\s*)?[B-D]\s*[\.\)]\s*)',
+            r'(?:^|\n|\t|\||(?<!ANSWER:)(?<!\()\s+)(?=(?:\[\[HIGHLIGHTED_ANSWER:\s*)?[B-D]\s*[\.\)]\s*(?!\s*,))',
             opts_raw.strip(),
         )
         clean_opts = []
         correct_ans = ""
+        seen_letters = set()
 
         for ro in raw_opts:
             ro = ro.strip()
@@ -1903,8 +1919,15 @@ def _parse_single_question_block(
             is_highlighted = "[[HIGHLIGHTED_ANSWER:" in ro
             clean_opt = re.sub(r'\[\[HIGHLIGHTED_ANSWER:\s*(.*?)\s*\]\]', r'\1', ro).strip()
             clean_opt = clean_opt.replace("[[HIGHLIGHTED_ANSWER:", "").replace("]]", "").strip()
-            if re.match(r'^[A-D]\s*[\.\)]\s*', clean_opt):
+            m_letter = re.match(r'^([A-D])\s*[\.\)]\s*', clean_opt)
+            if m_letter:
+                letter = m_letter.group(1).upper()
+                # Nếu gặp lại chữ cái A-D đã có -> đó là phương án của câu kế tiếp bị dính vào
+                if letter in seen_letters:
+                    break
+                seen_letters.add(letter)
                 clean_opt = re.sub(r'^([A-D])\s*[\.\)]\s*', r'\1. ', clean_opt)
+                clean_opt = _strip_trailing_instruction(clean_opt)
                 clean_opts.append(clean_opt)
                 if is_highlighted:
                     correct_ans = clean_opt
@@ -1916,7 +1939,7 @@ def _parse_single_question_block(
         if "\n" in last_opt:
             first_line, rest_lines = last_opt.split("\n", 1)
             if _find_true_option_a_split(rest_lines):
-                clean_opts[-1] = first_line.strip()
+                clean_opts[-1] = _strip_trailing_instruction(first_line)
                 if correct_ans == last_opt:
                     correct_ans = clean_opts[-1]
                 pending.insert(0, (curr_num + 1, rest_lines.strip()))
@@ -1945,15 +1968,16 @@ def _fast_regex_parse_quiz(extracted_text: str) -> list:
     answer_map = _extract_answer_key_map(key_text)
     exp_map = _extract_key_explanations_map(key_text)
 
+    # Tách ranh giới rõ ràng trước mỗi yêu cầu phần thi (kể cả khi có thẻ <u> hoặc dính liền cuối dòng)
     sections = re.split(
-        r'(?=(?:^|\n)\s*(?:Read the following|Mark the letter|Choose the (?:best|correct)|SECTION\s+[A-Z0-9]+|PART\s+[IVX0-9]+|Part\s+[IVX0-9]+))',
+        r'(?=(?:^|\n|(?<=\w)|(?<=[\.\?\!]))\s*(?:<u>)?\s*(?:Read the following|Mark the letter|Circle the letter|Choose the (?:best|correct) answer|Complete the following|Fill in each|SECTION\s+[A-Z0-9]+|PART\s+[IVX0-9]+|Part\s+[IVX0-9]+|(?:Question|Câu)\s*1\b))',
         body_text,
         flags=re.I,
     )
 
     items = []
-    q_prefix_header = r'(?:(?:^|\n|\||\s+)(?:\[\[HIGHLIGHTED_ANSWER:\s*)?(?:Question|Câu)\s*(\d{1,2})\s*(?:\]\])?(?:\s*[\.\:\)]|\s+(?=[A-Z0-9_"\'\(\[\n\r\t])))'
-    num_only_header = r'(?:(?:^|\n)\s*(?:\[\[HIGHLIGHTED_ANSWER:\s*)?([1-4]?\d|50)\s*(?:\]\])?\s*[\.\:\)]\s+)'
+    q_prefix_header = r'(?:(?:^|\n|\||\s+)(?:\[\[HIGHLIGHTED_ANSWER:\s*)?(?:Question|Câu)\s*(\d{1,2})\s*(?:\]\])?(?:\s*[\.\:\)]|\s+(?=(?:\[\[HIGHLIGHTED_ANSWER:\s*)?[A-Z0-9_"\'\(\[\n\r\t])))'
+    num_only_header = r'(?:(?:^|\n)\s*(?:\[\[HIGHLIGHTED_ANSWER:\s*)?([1-4]?\d|50)\s*(?:\]\])?\s*[\.\:\)]\s*(?=(?:(?!(?:^|\n)\s*(?:[1-4]?\d|50)\s*[\.\:\)]\s*).)*?(?:^|\n|\t|\||\s+)(?:\[\[HIGHLIGHTED_ANSWER:\s*)?A\s*[\.\)]\s*.*?(?:^|\n|\t|\||\s+)(?:\[\[HIGHLIGHTED_ANSWER:\s*)?B\s*[\.\)]\s*))'
 
     for sec in sections:
         sec = sec.strip()
