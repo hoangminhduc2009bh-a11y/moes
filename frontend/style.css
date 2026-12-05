@@ -82,6 +82,7 @@
     box-sizing: border-box;
 }
 
+html,
 body {
     font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
     background-color: var(--bg-app);
@@ -588,6 +589,7 @@ aside.sidebar-active {
     display: flex;
     align-items: center;
     gap: 12px;
+    flex-wrap: wrap;
 }
 
 .vocab-word-title {
@@ -1779,6 +1781,11 @@ aside.sidebar-active {
         padding: 10px 12px;
         flex-wrap: wrap;
         gap: 8px;
+        
+    }
+
+    .exam-topbar-sticky {
+        top: -12px;
     }
 
     .logo-area {
@@ -2613,5 +2620,25 @@ aside.sidebar-active {
 @media (max-width: 1023px) {
     .sidebar-edge-toggle {
         display: none !important;
+    }
+}
+
+
+
+@media (max-width: 600px) {
+    .exam-lobby-stats {
+        grid-template-columns: 1fr;
+    }
+
+    .exam-lobby-title {
+        font-size: 1.2rem;
+    }
+
+    .ai-hover-zone {
+        padding: 14px;
+    }
+
+    .ai-hover-card {
+        display: none;
     }
 }

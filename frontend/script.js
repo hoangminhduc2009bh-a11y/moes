@@ -50,6 +50,8 @@ let cachedAllLessons = [];
 let activeTreeState = { section: null, gradeId: null, subId: null };
 let activeMediaRecorder = null;
 let speakingRecordings = {};
+let isSubmittingExercise = false;
+let currentActiveExerciseLesson = null;
 
 const AI_QUIZ_TOPICS_BY_LEVEL = {
     "Elementary": [
@@ -103,6 +105,23 @@ function escapeHtml(str) {
         .replace(/>/g, "&gt;")
         .replace(/"/g, "&quot;")
         .replace(/'/g, "&#039;");
+}
+
+function sanitizeHtml(dirtyHtml) {
+    if (!dirtyHtml) return "";
+    const tpl = document.createElement("template");
+    tpl.innerHTML = String(dirtyHtml);
+    tpl.content.querySelectorAll("script, iframe, object, embed, form, meta, link, base").forEach(el => el.remove());
+    tpl.content.querySelectorAll("*").forEach(el => {
+        Array.from(el.attributes).forEach(attr => {
+            const name = attr.name.toLowerCase();
+            const val = attr.value.trim().toLowerCase();
+            if (name.startsWith("on") || ((name === "href" || name === "src") && val.startsWith("javascript:"))) {
+                el.removeAttribute(attr.name);
+            }
+        });
+    });
+    return tpl.innerHTML;
 }
 
 function formatExamRichText(str) {
@@ -241,7 +260,7 @@ async function switchLessonView(lessonId) {
             }
 
             const bodyHtml = lesson.content && lesson.content.trim()
-                ? `<div id="dynamic-content-area" style="color:var(--text-main); line-height:1.65;">${lesson.content}</div>`
+                ? `<div id="dynamic-content-area" style="color:var(--text-main); line-height:1.65;">${sanitizeHtml(lesson.content)}</div>`
                 : lesson.document
                 ? `<p style="color:var(--text-muted);">Bài học này sử dụng tài liệu đính kèm bên dưới.</p>`
                 : `<p style="color:var(--text-muted);">Bài học chưa có nội dung.</p>`;
@@ -1534,6 +1553,7 @@ async function showEditForm(lessonId) {
             <div class="form-group">
                 <label>Cập nhật file đính kèm (Bỏ trống nếu giữ file cũ)</label>
                 <input type="file" id="upload-file" class="form-control" accept=".pdf,.doc,.docx,.ppt,.pptx,.mp3,.wav,.m4a,.ogg">
+                <input type="hidden" id="edit-lesson-summary" value="${escapeHtml(lesson.summary || '')}">
             </div>
 
             <div style="display: flex; gap: 8px; flex-wrap: wrap;">
@@ -1861,7 +1881,6 @@ function removeQuizEditorItem(idx) {
     if (!confirm("Xóa mục này khỏi đề bài?")) return;
     editingQuizItems.splice(idx, 1);
     renderQuizEditorList();
-    renderQuizEditorList();
 }
 
 async function submitSaveLesson(isEdit = false) {
@@ -1883,11 +1902,11 @@ async function submitSaveLesson(isEdit = false) {
         lessonType = document.getElementById("edit-lesson-type")?.value || "theory";
         subCat = document.getElementById("edit-lesson-keywords")?.value || "";
     } else {
-        if (!file && !audioFile) {
+        if (!file && audioFiles.length === 0) {
             showUploadFormMessage("⚠️ Vui lòng chọn file đề bài hoặc file âm thanh.", true);
             return;
         }
-        const baseFile = file || audioFile;
+        const baseFile = file || audioFiles[0];
         title = baseFile.name.split('.').slice(0, -1).join('.');
         lessonType = document.getElementById("upload-lesson-type")?.value || "theory";
         subCat = document.getElementById("upload-sub-category")?.value || "";
@@ -1902,7 +1921,8 @@ async function submitSaveLesson(isEdit = false) {
 
     formData.append("title", title);
     formData.append("level", selectedLevel);
-    formData.append("summary", "");
+    // Sửa dòng append("summary", ...) trong submitSaveLesson()
+    formData.append("summary", isEdit ? (document.getElementById("edit-lesson-summary")?.value || "") : "");
     formData.append("keywords", subCat);
     formData.append("lesson_type", finalLessonType);
 
@@ -2070,22 +2090,28 @@ async function smartSearch() {
             body: JSON.stringify({ query: queryText })
         });
 
-        const resData = await response.json();
+        const resData = await response.json().catch(() => ({}));
         if (!resultsContainer) return;
+
+        if (!response.ok) {
+            resultsContainer.innerHTML = `<div style="text-align:center; padding:2rem; color:var(--danger);">❌ ${escapeHtml(resData.detail || "Lỗi tìm kiếm AI.")}</div>`;
+            return;
+        }
+
         resultsContainer.innerHTML = "";
 
         if (resData.type === "vocabulary") {
-            const voc = resData.data;
+            const voc = resData.data || {};
             const rawMeaning = String(voc.meaning || "");
             const meaningParts = rawMeaning.split(/(?=\b\d+\.\s)/).map(s => s.trim()).filter(Boolean);
             const meaningHtml = meaningParts.length > 1
                 ? `<ul class="vocab-meaning-list">${meaningParts.map(m => `<li>${escapeHtml(m.replace(/^\d+\.\s*/, ''))}</li>`).join('')}</ul>`
                 : `<div style="font-size:1.02rem; line-height:1.6; color:var(--text-main);">${escapeHtml(rawMeaning)}</div>`;
 
-            const safeWordAttr = escapeHtml(voc.word).replace(/'/g, "\\'");
             const phoneticHtml = voc.phonetic
                 ? `<span class="vocab-phonetic">${escapeHtml(voc.phonetic)}</span>`
                 : "";
+            const encodedWord = encodeURIComponent(voc.word || "");
 
             resultsContainer.innerHTML = `
                 <div class="vocab-result-card">
@@ -2093,9 +2119,9 @@ async function smartSearch() {
                         <div class="vocab-word-group">
                             <h2 class="vocab-word-title">${escapeHtml(voc.word)}</h2>
                             ${phoneticHtml}
-                            <button type="button" class="btn-speak-word" onclick="speakEnglishWord('${safeWordAttr}')" title="Nghe phát âm">🔊</button>
+                            <button type="button" class="btn-speak-word" data-word="${encodedWord}" onclick="speakEnglishWord(decodeURIComponent(this.dataset.word))" title="Nghe phát âm">🔊</button>
                         </div>
-                        <span class="vocab-pos-pill">${escapeHtml(voc.pos)}</span>
+                        <span class="vocab-pos-pill">${escapeHtml(voc.pos || '')}</span>
                     </div>
 
                     <div class="vocab-result-body">
@@ -2115,8 +2141,8 @@ async function smartSearch() {
                             <div class="vocab-section-label">Từ đồng nghĩa (Bấm để tra nhanh)</div>
                             <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:4px;">
                                 ${(voc.synonyms || []).map(s => {
-                                    const safeSyn = escapeHtml(s).replace(/'/g, "\\'");
-                                    return `<button type="button" class="vocab-synonym-chip" onclick="searchSynonymWord('${safeSyn}')">${escapeHtml(s)}</button>`;
+                                    const encodedSyn = encodeURIComponent(s || "");
+                                    return `<button type="button" class="vocab-synonym-chip" data-syn="${encodedSyn}" onclick="searchSynonymWord(decodeURIComponent(this.dataset.syn))">${escapeHtml(s)}</button>`;
                                 }).join('')}
                             </div>
                         </div>
@@ -2134,10 +2160,10 @@ async function smartSearch() {
             let lessonsHtml = `<h3 style="margin-top:0; margin-bottom:14px; color:var(--primary);">📚 Các bài học liên quan trong hệ thống</h3>`;
             matchedLessons.forEach(lesson => {
                 lessonsHtml += `
-                    <div class="home-rec-item" onclick="switchLessonView(${lesson.id})" style="margin-bottom:10px;">
+                    <div class="home-rec-item" onclick="switchLessonView(${Number(lesson.id)})" style="margin-bottom:10px;">
                         <div>
                             <div style="font-weight:700; color:var(--primary); margin-bottom:4px;">${escapeHtml(lesson.title)}</div>
-                            <p style="margin:0; font-size:0.85rem; color:var(--text-muted);">${escapeHtml(lesson.summary) || ''}</p>
+                            <p style="margin:0; font-size:0.85rem; color:var(--text-muted);">${escapeHtml(lesson.summary || '')}</p>
                         </div>
                         <span style="color:var(--primary); font-weight:700; font-size:0.85rem;">Xem →</span>
                     </div>
@@ -2156,9 +2182,14 @@ async function smartSearch() {
 }
 
 function formatAIResponse(rawResponse) {
-    return typeof marked !== 'undefined' ? marked.parse(rawResponse) : rawResponse;
+    const parsed = typeof marked !== 'undefined' ? marked.parse(String(rawResponse || "")) : escapeHtml(rawResponse);
+    return sanitizeHtml(parsed);
 }
 
+function getSafeUrl(url, fallback = "https://api.dicebear.com/7.x/bottts/svg?seed=Felix") {
+    const clean = String(url || "").trim();
+    return /^https?:\/\//i.test(clean) ? escapeHtml(clean) : fallback;
+}
 //! ==========================================
 //! 5. AI CHAT
 //! ==========================================
@@ -2169,14 +2200,17 @@ async function sendChatMessage() {
     if (!token) return alert("Phiên làm việc đã hết hạn. Vui lòng đăng nhập lại.");
 
     const inputField = document.getElementById("chat-input");
+    const sendBtn = document.querySelector(".chat-input-area button");
     const msg = inputField?.value.trim();
-    if (!msg) return;
+    if (!msg || inputField.disabled) return;
 
     const chatBox = document.getElementById("chat-box");
     if (!chatBox) return;
 
-    chatBox.innerHTML += `<div class="chat-bubble chat-user">${escapeHtml(msg)}</div>`;
+    chatBox.insertAdjacentHTML("beforeend", `<div class="chat-bubble chat-user">${escapeHtml(msg)}</div>`);
     inputField.value = "";
+    inputField.disabled = true;
+    if (sendBtn) sendBtn.disabled = true;
     chatBox.scrollTop = chatBox.scrollHeight;
 
     try {
@@ -2190,18 +2224,24 @@ async function sendChatMessage() {
         });
 
         if (response.status === 401) {
-            chatBox.innerHTML += `<div class="chat-bubble chat-ai" style="color:var(--danger)">❌ Token hết hạn. Vui lòng đăng nhập lại.</div>`;
+            chatBox.insertAdjacentHTML("beforeend", `<div class="chat-bubble chat-ai" style="color:var(--danger)">❌ Token hết hạn. Vui lòng đăng nhập lại.</div>`);
             return;
         }
 
-        const data = await response.json();
+        const data = await response.json().catch(() => ({}));
         if (data.response) {
-            chatBox.innerHTML += `<div class="chat-bubble chat-ai">${formatAIResponse(data.response)}</div>`;
+            chatBox.insertAdjacentHTML("beforeend", `<div class="chat-bubble chat-ai">${formatAIResponse(data.response)}</div>`);
             chatBox.scrollTop = chatBox.scrollHeight;
+        } else if (!response.ok) {
+            chatBox.insertAdjacentHTML("beforeend", `<div class="chat-bubble chat-ai" style="color:var(--danger)">❌ ${escapeHtml(data.detail || "AI tạm thời bận.")}</div>`);
         }
         handleStreakUpdate(data.streak);
     } catch (err) {
-        chatBox.innerHTML += `<div class="chat-bubble chat-ai" style="color:var(--danger)">❌ Lỗi kết nối AI Chat.</div>`;
+        chatBox.insertAdjacentHTML("beforeend", `<div class="chat-bubble chat-ai" style="color:var(--danger)">❌ Lỗi kết nối AI Chat.</div>`);
+    } finally {
+        inputField.disabled = false;
+        if (sendBtn) sendBtn.disabled = false;
+        inputField.focus();
     }
 }
 
@@ -2410,7 +2450,7 @@ async function loadFlashcardTopics() {
         }
 
         chipsContainer.innerHTML = topics.map(t => `
-            <span onclick="loadFlashcardsByTopic('${t.topic.replace(/'/g, "\\'")}')" class="quiz-topic-chip">
+            <span data-topic="${encodeURIComponent(t.topic || '')}" onclick="loadFlashcardsByTopic(decodeURIComponent(this.dataset.topic))" class="quiz-topic-chip">
                 ${escapeHtml(t.topic)} (${t.total})
             </span>
         `).join('');
@@ -2837,14 +2877,14 @@ function renderCurrentFlashcardFace(shouldAutoSpeak = true) {
         ? `<img src="${card.image_url}" alt="${escapeHtml(card.word)}" class="flashcard-image" onerror="handleFlashcardImageError(this)">`
         : `<div class="flashcard-image flashcard-image-placeholder" style="background:${flashcardPlaceholderStyle(card.word)};">🖼️</div>`;
 
-    const safeWordAttr = escapeHtml(card.word).replace(/'/g, "\\'");
-    const safeExAttr = escapeHtml(card.example_en || "").replace(/'/g, "\\'");
+    const encodedWord = encodeURIComponent(card.word || "");
+    const encodedEx = encodeURIComponent(card.example_en || "");
 
     front.innerHTML = `
         ${imageHtml}
         <div class="fc-word-row">
             <div class="flashcard-word">${escapeHtml(card.word)}</div>
-            <button type="button" class="fc-speak-btn" onclick="event.stopPropagation(); speakEnglishWord('${safeWordAttr}')" title="Nghe phát âm (Phím S)">🔊</button>
+            <button type="button" class="fc-speak-btn" data-speak="${encodedWord}" onclick="event.stopPropagation(); speakEnglishWord(decodeURIComponent(this.dataset.speak))" title="Nghe phát âm (Phím S)">🔊</button>
         </div>
         <div class="flashcard-phonetic">${escapeHtml(card.phonetic) || ''}</div>
         <div class="flashcard-hint">👆 Nhấn thẻ hoặc Space để xem nghĩa</div>
@@ -2853,13 +2893,13 @@ function renderCurrentFlashcardFace(shouldAutoSpeak = true) {
     back.innerHTML = `
         <div style="display:flex; align-items:center; gap:8px;">
             <span class="flashcard-pos">${escapeHtml(card.part_of_speech) || ''}</span>
-            <button type="button" class="fc-speak-btn" style="width:30px; height:30px; font-size:0.85rem;" onclick="event.stopPropagation(); speakEnglishWord('${safeWordAttr}')" title="Nghe lại từ">🔊</button>
+            <button type="button" class="fc-speak-btn" style="width:30px; height:30px; font-size:0.85rem;" data-speak="${encodedWord}" onclick="event.stopPropagation(); speakEnglishWord(decodeURIComponent(this.dataset.speak))" title="Nghe lại từ">🔊</button>
         </div>
         <div class="flashcard-meaning">${escapeHtml(card.meaning) || ''}</div>
         <div class="flashcard-example">
             <div>
                 📝 ${escapeHtml(card.example_en) || ''}
-                ${card.example_en ? `<button type="button" class="fc-speak-mini" onclick="event.stopPropagation(); speakEnglishWord('${safeExAttr}')" title="Nghe câu ví dụ">🔊</button>` : ''}
+                ${card.example_en ? `<button type="button" class="fc-speak-mini" data-speak="${encodedEx}" onclick="event.stopPropagation(); speakEnglishWord(decodeURIComponent(this.dataset.speak))" title="Nghe câu ví dụ">🔊</button>` : ''}
             </div>
             <div style="color: var(--text-muted); font-style: italic; margin-top:4px;">${escapeHtml(card.example_vi) || ''}</div>
         </div>
@@ -3073,8 +3113,8 @@ function selectCustomQuizGrade(levelLabel) {
     const topics = AI_QUIZ_TOPICS_BY_LEVEL[levelLabel] || AI_QUIZ_TOPICS_BY_LEVEL["Pre-Intermediate"];
     if (chipsBox) {
         chipsBox.innerHTML = topics.map(tag => `
-            <button type="button" class="quiz-topic-chip" onclick="document.getElementById('custom-quiz-topic').value='${tag}'">
-                + ${tag}
+            <button type="button" class="quiz-topic-chip" data-tag="${encodeURIComponent(tag)}" onclick="document.getElementById('custom-quiz-topic').value=decodeURIComponent(this.dataset.tag)">
+                + ${escapeHtml(tag)}
             </button>
         `).join("");
     }
@@ -3398,7 +3438,8 @@ function renderSavedExercise(lesson, viewport, isAdmin = false) {
     speakingRecordings = {};
     let quizList = [];
     try {
-        quizList = JSON.parse(lesson.quiz_data);
+        const parsed = JSON.parse(lesson.quiz_data || "[]");
+        quizList = Array.isArray(parsed) ? parsed : [];
     } catch (e) {
         viewport.innerHTML = `<p style="color:var(--danger)">Lỗi tải dữ liệu bài tập.</p>`;
         return;
@@ -3683,6 +3724,7 @@ function renderSavedExercise(lesson, viewport, isAdmin = false) {
 }
 
 window.submitExercise = async function (isAutoSubmit = false) {
+    if (isSubmittingExercise) return;
     const token = getCleanToken();
     if (!token) return alert("Bạn cần đăng nhập để nộp bài và lưu điểm!");
 
@@ -3692,7 +3734,6 @@ window.submitExercise = async function (isAutoSubmit = false) {
     const mustCompleteAll = container.dataset.mustCompleteAll === "1";
     const cards = Array.from(container.querySelectorAll(".quiz-card")).filter(c => c.dataset.type !== "passage");
 
-    // 1. Ràng buộc phải làm đủ tất cả các câu mới được nộp bài (trừ khi hết giờ tự động nộp)
     if (!isAutoSubmit && mustCompleteAll) {
         const missingNums = [];
         cards.forEach(card => {
@@ -3714,6 +3755,7 @@ window.submitExercise = async function (isAutoSubmit = false) {
         }
     }
 
+    isSubmittingExercise = true;
     if (exerciseTimerInterval) clearInterval(exerciseTimerInterval);
     window.speechSynthesis?.cancel();
 
@@ -3723,110 +3765,109 @@ window.submitExercise = async function (isAutoSubmit = false) {
         submitBtn.innerText = "⏳ Đang chấm điểm & tổng hợp kết quả...";
     }
 
-    // 2. Tự động chấm AI cho các câu Speaking đã tải MP3/ghi âm nhưng chưa bấm chấm lẻ
-    for (const card of cards) {
-        if (card.dataset.type === "speaking") {
-            const qNum = Number(card.dataset.qNum);
-            if (speakingRecordings[qNum] && !card.dataset.speakingScore) {
-                await evaluateSpeakingQuestionAI(qNum);
-            }
-        }
-    }
-
-    document.querySelectorAll(".listening-transcript-box").forEach(el => el.classList.remove("hidden"));
-
-    const timerbanner = document.getElementById("exercise-timer-banner");
-    if (timerbanner) {
-        timerbanner.style.background = "var(--success-soft)";
-        timerbanner.style.color = "var(--success)";
-        timerbanner.style.borderColor = "var(--success)";
-        timerbanner.innerHTML = "✅ Đã nộp bài";
-    }
-
-    const topic = container.dataset.topic || "Bài tập rèn luyện";
-    const lessonId = Number(container.dataset.lessonId || 0);
-    const lessonType = container.dataset.lessonType || "";
-    const lessonKeywords = container.dataset.lessonKeywords || "";
-
-    let totalQuestions = 0;
-    let correctCount = 0;
-    let totalPoints10 = 0;
-
-    cards.forEach((card) => {
-        totalQuestions++;
-        const userAns = (card.dataset.userAnswer || "").trim();
-        const correctAns = (card.dataset.correctAnswer || "").trim();
-        const explanation = card.dataset.explanation || "";
-        const ansBox = card.querySelector(".quiz-ans-box");
-        const qDot = document.getElementById(`q-dot-${card.dataset.qNum}`);
-
-        card.querySelectorAll(".quiz-opt").forEach(btn => btn.disabled = true);
-        const ta = card.querySelector("textarea");
-        if (ta) ta.disabled = true;
-        if (ansBox) ansBox.classList.remove("hidden");
-
-        if (card.dataset.type === 'speaking') {
-            const spkScore = Math.max(0, Math.min(10, parseFloat(card.dataset.speakingScore || "0")));
-            totalPoints10 += spkScore;
-            if (spkScore >= 5.0) {
-                correctCount++;
-                qDot?.classList.add("correct");
-                card.style.border = "2px solid var(--success)";
-            } else {
-                qDot?.classList.add("wrong");
-                card.style.border = "2px solid var(--danger)";
-            }
-            if (ansBox) {
-                ansBox.style.color = "var(--primary)";
-                ansBox.innerHTML = `<strong>📖 Bài mẫu tham khảo:</strong><br><em>${escapeHtml(correctAns || "Chưa có bài mẫu.")}</em>`;
-            }
-        } else if (card.dataset.type === 'writing' || !card.querySelector('.quiz-opt')) {
-            card.style.border = "2px solid var(--warning)";
-            if (ansBox) {
-                ansBox.style.color = "var(--warning)";
-                ansBox.innerHTML = `<strong>Tự luận / Viết:</strong><br>Bài làm của bạn: <em>${escapeHtml(userAns)}</em><br><strong>Đáp án gợi ý: ${escapeHtml(correctAns)}</strong><br><span style="color:var(--text-muted); font-size:0.85rem;">💡 ${escapeHtml(explanation)}</span>`;
-            }
-            if (userAns.length > 2) {
-                correctCount++;
-                totalPoints10 += 10;
-                qDot?.classList.add("correct");
-            }
-        } else {
-            const normUser = userAns.toLowerCase();
-            const normCorrect = correctAns.toLowerCase();
-            const userLetter = normUser.match(/^([a-d])[\.\)]\s*/)?.[1];
-            const correctLetter = normCorrect.match(/^([a-d])(?:[\.\)]\s*|$)/)?.[1];
-            const isMatch = Boolean(normUser) && (
-                normUser === normCorrect ||
-                (userLetter && correctLetter && normCorrect.length <= 2 && userLetter === correctLetter)
-            );
-
-            if (isMatch) {
-                correctCount++;
-                totalPoints10 += 10;
-                card.style.border = "2px solid var(--success)";
-                if (ansBox) {
-                    ansBox.style.color = "var(--success)";
-                    ansBox.innerHTML = `<strong>✅ Chính xác!</strong>${explanation ? `<br><span style="color:var(--text-muted); font-size:0.85rem;">💡 ${escapeHtml(explanation)}</span>` : ''}`;
-                }
-                qDot?.classList.add("correct");
-            } else {
-                card.style.border = "2px solid var(--danger)";
-                if (ansBox) {
-                    ansBox.style.color = "var(--danger)";
-                    ansBox.innerHTML = `<strong>❌ Sai! Đáp án đúng là: ${escapeHtml(correctAns)}</strong>${explanation ? `<br><span style="color:var(--text-muted); font-size:0.85rem;">💡 ${escapeHtml(explanation)}</span>` : ''}`;
-                }
-                qDot?.classList.add("wrong");
-            }
-        }
-    });
-
-    if (totalQuestions === 0) return alert("Không có câu hỏi nào để nộp!");
-
-    const scoreScale10 = Number((totalPoints10 / totalQuestions).toFixed(2));
-    const percentage = Math.round((scoreScale10 / 10) * 100);
-
     try {
+        for (const card of cards) {
+            if (card.dataset.type === "speaking") {
+                const qNum = Number(card.dataset.qNum);
+                if (speakingRecordings[qNum] && !card.dataset.speakingScore) {
+                    await evaluateSpeakingQuestionAI(qNum);
+                }
+            }
+        }
+
+        document.querySelectorAll(".listening-transcript-box").forEach(el => el.classList.remove("hidden"));
+
+        const timerbanner = document.getElementById("exercise-timer-banner");
+        if (timerbanner) {
+            timerbanner.style.background = "var(--success-soft)";
+            timerbanner.style.color = "var(--success)";
+            timerbanner.style.borderColor = "var(--success)";
+            timerbanner.innerHTML = "✅ Đã nộp bài";
+        }
+
+        const topic = container.dataset.topic || "Bài tập rèn luyện";
+        const lessonId = Number(container.dataset.lessonId || 0);
+        const lessonType = container.dataset.lessonType || "";
+        const lessonKeywords = container.dataset.lessonKeywords || "";
+
+        let totalQuestions = 0;
+        let correctCount = 0;
+        let totalPoints10 = 0;
+
+        cards.forEach((card) => {
+            totalQuestions++;
+            const userAns = (card.dataset.userAnswer || "").trim();
+            const correctAns = (card.dataset.correctAnswer || "").trim();
+            const explanation = card.dataset.explanation || "";
+            const ansBox = card.querySelector(".quiz-ans-box");
+            const qDot = document.getElementById(`q-dot-${card.dataset.qNum}`);
+
+            card.querySelectorAll(".quiz-opt").forEach(btn => btn.disabled = true);
+            const ta = card.querySelector("textarea");
+            if (ta) ta.disabled = true;
+            if (ansBox) ansBox.classList.remove("hidden");
+
+            if (card.dataset.type === 'speaking') {
+                const spkScore = Math.max(0, Math.min(10, parseFloat(card.dataset.speakingScore || "0")));
+                totalPoints10 += spkScore;
+                if (spkScore >= 5.0) {
+                    correctCount++;
+                    qDot?.classList.add("correct");
+                    card.style.border = "2px solid var(--success)";
+                } else {
+                    qDot?.classList.add("wrong");
+                    card.style.border = "2px solid var(--danger)";
+                }
+                if (ansBox) {
+                    ansBox.style.color = "var(--primary)";
+                    ansBox.innerHTML = `<strong>📖 Bài mẫu tham khảo:</strong><br><em>${escapeHtml(correctAns || "Chưa có bài mẫu.")}</em>`;
+                }
+            } else if (card.dataset.type === 'writing' || !card.querySelector('.quiz-opt')) {
+                card.style.border = "2px solid var(--warning)";
+                if (ansBox) {
+                    ansBox.style.color = "var(--warning)";
+                    ansBox.innerHTML = `<strong>Tự luận / Viết:</strong><br>Bài làm của bạn: <em>${escapeHtml(userAns)}</em><br><strong>Đáp án gợi ý: ${escapeHtml(correctAns)}</strong><br><span style="color:var(--text-muted); font-size:0.85rem;">💡 ${escapeHtml(explanation)}</span>`;
+                }
+                if (userAns.length > 2) {
+                    correctCount++;
+                    totalPoints10 += 10;
+                    qDot?.classList.add("correct");
+                }
+            } else {
+                const normUser = userAns.toLowerCase();
+                const normCorrect = correctAns.toLowerCase();
+                const userLetter = normUser.match(/^([a-d])[\.\)]\s*/)?.[1];
+                const correctLetter = normCorrect.match(/^([a-d])(?:[\.\)]\s*|$)/)?.[1];
+                const isMatch = Boolean(normUser) && (
+                    normUser === normCorrect ||
+                    (userLetter && correctLetter && normCorrect.length <= 2 && userLetter === correctLetter)
+                );
+
+                if (isMatch) {
+                    correctCount++;
+                    totalPoints10 += 10;
+                    card.style.border = "2px solid var(--success)";
+                    if (ansBox) {
+                        ansBox.style.color = "var(--success)";
+                        ansBox.innerHTML = `<strong>✅ Chính xác!</strong>${explanation ? `<br><span style="color:var(--text-muted); font-size:0.85rem;">💡 ${escapeHtml(explanation)}</span>` : ''}`;
+                    }
+                    qDot?.classList.add("correct");
+                } else {
+                    card.style.border = "2px solid var(--danger)";
+                    if (ansBox) {
+                        ansBox.style.color = "var(--danger)";
+                        ansBox.innerHTML = `<strong>❌ Sai! Đáp án đúng là: ${escapeHtml(correctAns)}</strong>${explanation ? `<br><span style="color:var(--text-muted); font-size:0.85rem;">💡 ${escapeHtml(explanation)}</span>` : ''}`;
+                    }
+                    qDot?.classList.add("wrong");
+                }
+            }
+        });
+
+        if (totalQuestions === 0) return alert("Không có câu hỏi nào để nộp!");
+
+        const scoreScale10 = Number((totalPoints10 / totalQuestions).toFixed(2));
+        const percentage = Math.round((scoreScale10 / 10) * 100);
+
         const response = await fetch(`${API_BASE}/api/ai/quiz/score`, {
             method: 'POST',
             headers: {
@@ -3846,7 +3887,6 @@ window.submitExercise = async function (isAutoSubmit = false) {
             const resultData = await response.json();
             if (typeof handleStreakUpdate === 'function') handleStreakUpdate(resultData.streak);
 
-            // 3. Nếu là Đầu vào (placement) hoặc Đầu ra (assessment) -> lưu điểm kỹ năng thang 10 & hiện bảng tổng hợp
             if (lessonType === "placement" || lessonType === "assessment") {
                 const skillSub = getTestSkillSubCategory({ keywords: lessonKeywords });
                 const skillRes = await fetch(`${API_BASE}/api/tests/skill-result`, {
@@ -3884,9 +3924,10 @@ window.submitExercise = async function (isAutoSubmit = false) {
         console.error("Lỗi lưu điểm:", err);
         alert("❌ Lỗi kết nối máy chủ khi lưu điểm.");
         if (submitBtn) { submitBtn.disabled = false; submitBtn.innerText = "✅ Nộp bài, Lưu điểm & Xem giải thích"; }
+    } finally {
+        isSubmittingExercise = false;
     }
 };
-
 //! ==========================================
 //! 9. QUẢN TRỊ NGƯỜI DÙNG (CHỈ DÀNH CHO ADMIN)
 //! ==========================================
@@ -4005,11 +4046,13 @@ function renderAdminUsersTable(users) {
 
         const disableModify = isSuperAdmin || isSelf;
 
+        const encodedName = encodeURIComponent(u.name || u.email || "");
+        const encodedEmail = encodeURIComponent(u.email || "");
         return `
             <tr>
                 <td data-label="Học viên">
                     <div style="display:flex; align-items:center; gap:10px;">
-                        <img src="${u.picture || 'https://api.dicebear.com/7.x/bottts/svg?seed=Felix'}" referrerpolicy="no-referrer" style="width:36px; height:36px; border-radius:50%; object-fit:cover; border:1px solid var(--border-color);">
+                        <img src="${getSafeUrl(u.picture)}" referrerpolicy="no-referrer" style="width:36px; height:36px; border-radius:50%; object-fit:cover; border:1px solid var(--border-color);">
                         <div style="text-align:left;">
                             <div style="font-weight:600; color:var(--text-main);">${escapeHtml(u.name || 'Học viên')}</div>
                             <div style="font-size:0.78rem; color:var(--text-muted); word-break:break-all;">${escapeHtml(u.email)}</div>
@@ -4024,14 +4067,14 @@ function renderAdminUsersTable(users) {
                 </td>
                 <td data-label="Thao tác">
                     <div class="admin-action-group">
-                        <button class="btn btn-sm btn-success" onclick="viewUserScoresModal(${u.id}, '${escapeHtml(u.name || u.email).replace(/'/g, "\\'")}')">
+                        <button class="btn btn-sm btn-success" data-uname="${encodedName}" onclick="viewUserScoresModal(${Number(u.id)}, decodeURIComponent(this.dataset.uname))">
                             📊 Xem điểm
                         </button>
                         ${!disableModify ? `
-                            <button class="btn btn-sm" style="${roleBtnColor}" onclick="toggleUserAdminRole(${u.id}, '${nextRole}', '${escapeHtml(u.email).replace(/'/g, "\\'")}')">
+                            <button class="btn btn-sm" style="${roleBtnColor}" data-uemail="${encodedEmail}" onclick="toggleUserAdminRole(${Number(u.id)}, '${nextRole}', decodeURIComponent(this.dataset.uemail))">
                                 ${roleBtnText}
                             </button>
-                            <button class="btn btn-sm btn-danger" onclick="deleteUserAccount(${u.id}, '${escapeHtml(u.email).replace(/'/g, "\\'")}')">
+                            <button class="btn btn-sm btn-danger" data-uemail="${encodedEmail}" onclick="deleteUserAccount(${Number(u.id)}, decodeURIComponent(this.dataset.uemail))">
                                 🗑️ Xóa
                             </button>
                         ` : `<span style="font-size:0.75rem; color:var(--text-muted); padding: 4px 6px;">(Mặc định)</span>`}
@@ -4189,4 +4232,18 @@ async function deleteUserAccount(userId, userEmail) {
     } catch (err) {
         alert("❌ Lỗi kết nối máy chủ khi xóa người dùng.");
     }
+}
+
+
+
+function openSkillsSidebarFromHome() {
+    if (window.innerWidth >= 1024) {
+        document.body.classList.remove('sidebar-collapsed');
+        localStorage.setItem('moes_sidebar_collapsed', 'false');
+        syncSidebarEdgeIcon();
+    } else {
+        document.querySelector('aside')?.classList.add('sidebar-active');
+        document.getElementById('sidebar-overlay')?.classList.add('active');
+    }
+    toggleGradeFolderOnly('skills', 'lop-10');
 }

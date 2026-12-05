@@ -9,6 +9,8 @@ import PyPDF2
 import docx
 import urllib.parse
 import re
+import secrets
+import threading
 #! GOI HAM LA BO 
 
 from typing import List, Optional
@@ -31,6 +33,7 @@ from sqlalchemy.orm import Session
 import sys 
 import asyncio
 from google.auth.transport.requests import Request as GoogleAuthRequest
+from datetime import timezone
 
 filter_warnings = True
 
@@ -580,15 +583,18 @@ def auth_callback(request: Request, db: Session = Depends(get_db)):
             "grant_type": "authorization_code",
             "code_verifier": saved_verifier
         }
-        
-        token_response = requests.post(token_uri, data=payload)
+
+        token_response = requests.post(token_uri, data=payload, timeout=15)
         token_data = token_response.json()
-        
+
         if "error" in token_data:
             raise HTTPException(status_code=400, detail=token_data.get('error_description', 'Xác thực token thất bại.'))
-            
+
         access_token = token_data.get("access_token")
-        userinfo_response = requests.get(USERINFO_URL, headers={"Authorization": f"Bearer {access_token}"})
+        if not access_token:
+            raise HTTPException(status_code=400, detail="Không nhận được access_token từ Google.")
+
+        userinfo_response = requests.get(USERINFO_URL, headers={"Authorization": f"Bearer {access_token}"}, timeout=15)
         user_info = userinfo_response.json()
         email = user_info.get("email")
 
@@ -606,22 +612,38 @@ def auth_callback(request: Request, db: Session = Depends(get_db)):
             db.add(db_user)
             db.commit()
             db.refresh(db_user)
+        else:
+            changed = False
+            if user_info.get("name") and db_user.name != user_info.get("name"):
+                db_user.name = user_info.get("name")
+                changed = True
+            if user_info.get("picture") and db_user.picture != user_info.get("picture"):
+                db_user.picture = user_info.get("picture")
+                changed = True
+            if email in ADMIN_EMAILS and db_user.role != "admin":
+                db_user.role = "admin"
+                changed = True
+            if changed:
+                db.commit()
+                db.refresh(db_user)
 
-        expire = datetime.utcnow() + timedelta(hours=24)
+        expire = datetime.now(timezone.utc) + timedelta(hours=24)
         token_payload = {"user_id": db_user.id, "email": db_user.email, "exp": expire}
         system_token = jwt.encode(token_payload, JWT_SECRET, algorithm=JWT_ALGORITHM)
 
+        effective_role = "admin" if db_user.email in ADMIN_EMAILS else db_user.role
         user_data = {
             "id": db_user.id,
             "email": db_user.email,
             "name": db_user.name,
             "picture": db_user.picture,
-            "role": "admin" if db_user.email in ADMIN_EMAILS else db_user.role
+            "role": effective_role
         }
         encoded_user_info = urllib.parse.quote(json.dumps(user_data, ensure_ascii=False))
 
         is_https = BASE_URL.startswith("https://")
         response = RedirectResponse(url=BASE_URL, status_code=303)
+        response.delete_cookie(key="code_verifier", path="/")
         response.set_cookie(
             key="access_token", value=system_token, path="/",
             httponly=False, samesite="lax", secure=is_https, max_age=86400
@@ -646,18 +668,56 @@ GEMINI_MODELS_FALLBACK = [
     "gemini-2.5-flash",
 ]
 
-async def call_gemini_api(payload_body: dict, timeout: float = 25.0) -> str:
+def _extract_clean_json(raw_text: str):
+    """Loại bỏ markdown ```json ... ``` và trích xuất JSON object/array an toàn."""
+    if not raw_text or not isinstance(raw_text, str):
+        raise ValueError("Phản hồi AI trống.")
+    cleaned = re.sub(r"^```(?:json|JSON)?\s*", "", raw_text.strip())
+    cleaned = re.sub(r"\s*```$", "", cleaned).strip()
+    try:
+        return json.loads(cleaned)
+    except json.JSONDecodeError:
+        pass
+
+    start_dict, start_list = cleaned.find("{"), cleaned.find("[")
+    if start_dict == -1 and start_list == -1:
+        raise ValueError("Không tìm thấy JSON hợp lệ trong phản hồi AI.")
+
+    if start_dict != -1 and (start_list == -1 or start_dict < start_list):
+        end_idx = cleaned.rfind("}")
+        if end_idx > start_dict:
+            return json.loads(cleaned[start_dict:end_idx + 1])
+    else:
+        end_idx = cleaned.rfind("]")
+        if end_idx > start_list:
+            return json.loads(cleaned[start_list:end_idx + 1])
+    raise ValueError("Chuỗi JSON từ AI bị cắt cụt hoặc sai cú pháp.")
+
+async def call_gemini_api(
+    payload_body: dict,
+    timeout: float = 25.0,
+    models: Optional[List[str]] = None
+) -> str:
+    if not GEMINI_API_KEY:
+        raise HTTPException(status_code=503, detail="Chưa cấu hình GEMINI_API_KEY trên máy chủ.")
+
     last_error = "Gemini API không phản hồi."
     async with httpx.AsyncClient() as client:
-        for model_name in GEMINI_MODELS_FALLBACK:
+        for model_name in (models or GEMINI_MODELS_FALLBACK):
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={GEMINI_API_KEY}"
             for attempt in range(2):
                 try:
                     res = await client.post(url, json=payload_body, timeout=timeout)
                     if res.status_code == 200:
                         data = res.json()
-                        if "candidates" in data:
-                            return data["candidates"][0]["content"]["parts"][0]["text"].strip()
+                        candidates = data.get("candidates") or []
+                        if candidates:
+                            parts = (candidates[0].get("content") or {}).get("parts") or []
+                            texts = [p.get("text", "") for p in parts if p.get("text")]
+                            if texts:
+                                return "\n".join(texts).strip()
+                        last_error = "AI trả về nội dung rỗng hoặc bị chặn bộ lọc."
+                        break
 
                     err_msg = ""
                     try:
@@ -666,10 +726,13 @@ async def call_gemini_api(payload_body: dict, timeout: float = 25.0) -> str:
                         pass
                     last_error = err_msg or f"HTTP {res.status_code}"
 
-                    if res.status_code in (429, 503):
-                        await asyncio.sleep(0.6 * (attempt + 1))
+                    if res.status_code in (429, 500, 502, 503, 504):
+                        await asyncio.sleep(0.7 * (attempt + 1))
                         continue
                     break
+                except httpx.TimeoutException:
+                    last_error = "Quá thời gian chờ phản hồi AI (Timeout)."
+                    await asyncio.sleep(0.5)
                 except Exception as req_err:
                     last_error = str(req_err)
                     await asyncio.sleep(0.4)
@@ -744,6 +807,7 @@ async def ai_smart_search(payload: SmartSearchRequest, db: Session = Depends(get
         elif result_json.get("type") == "vocabulary":
             return {"type": "vocabulary", "data": result_json}
 
+        return {"type": "empty", "data": []}
     except Exception as e:
         print(f"❌ Lỗi Smart Search: {str(e)}")
         return {"type": "error", "message": "Có lỗi xảy ra khi xử lý tìm kiếm."}
@@ -777,12 +841,12 @@ async def ai_chat_assistant(payload: ChatRequest, db: Session = Depends(get_db))
     recent_chats.reverse()
 
     system_prompt = (
-        "Bạn là trợ lý học tiếng Anh thông minh của nền tảng MOES. "
-        "QUY TẮC NGÔN NGỮ BẮT BUỘC:\n"
-        "- Nếu người dùng nhắn bằng tiếng Việt: trả lời hoàn toàn bằng tiếng Việt (giữ nguyên các ví dụ, từ vựng hoặc mẫu câu tiếng Anh cần minh họa).\n"
-        "- Nếu người dùng nhắn bằng tiếng Anh: trả lời hoàn toàn bằng tiếng Anh tự nhiên, rõ ràng.\n"
-        "- Nếu người dùng yêu cầu dịch thuật: thực hiện dịch chính xác theo ngôn ngữ được yêu cầu.\n"
-        "Luôn giải thích ngữ pháp, từ vựng và sửa lỗi viết mạch lạc, dễ hiểu kèm ví dụ cụ thể."
+        "You are MOES AI, a smart English learning assistant.\n"
+        "CRITICAL LANGUAGE RULE (HIGHEST PRIORITY):\n"
+        "- Ignore the language used in previous chat history. Match ONLY the language of the user's LATEST message.\n"
+        "- If the latest message is in English (even a short phrase or with typos like 'Present symble tense'), reply 100% in English.\n"
+        "- If the latest message is in Vietnamese, reply in Vietnamese (keep English examples/terms).\n"
+        "- Explain grammar, vocabulary, and writing corrections clearly with concrete examples."
     )
 
     contents = []
@@ -792,7 +856,9 @@ async def ai_chat_assistant(payload: ChatRequest, db: Session = Depends(get_db))
             "parts": [{"text": chat.message}],
         })
 
-    contents.append({"role": "user", "parts": [{"text": user_message}]})
+    # Ép AI xét ngôn ngữ của riêng tin nhắn cuối, không bị history kéo theo
+    guided_prompt = f"{user_message}\n\n[System note: Reply strictly in the same language as the message above.]"
+    contents.append({"role": "user", "parts": [{"text": guided_prompt}]})
 
     
     payload_body = {
@@ -846,13 +912,21 @@ async def generate_quiz_by_ai(payload_data: QuizRequest, db: Session = Depends(g
 
     try:
         raw_json_text = await call_gemini_api(payload, timeout=35.0)
-        quiz_list = json.loads(raw_json_text)
-        return {"topic": topic, "total_questions": len(quiz_list), "quiz": quiz_list}
+        quiz_list = _extract_clean_json(raw_json_text)
+        if not isinstance(quiz_list, list):
+            raise ValueError("Danh sách câu hỏi không đúng định dạng mảng.")
+        return {
+            "topic": topic,
+            "total_questions": len(quiz_list),
+            "quiz": quiz_list,
+            "questions": quiz_list,
+        }
     except HTTPException as http_e:
         raise http_e
     except Exception as e:
         print("❌ Lỗi Quiz AI:", str(e))
         raise HTTPException(status_code=500, detail="Tạo đề thi thất bại. Vui lòng thử lại.")
+
 @app.post("/api/ai/quiz/score")
 async def save_quiz_score(payload: QuizScoreSaveSchema, db: Session = Depends(get_db)):
     token = payload.token.replace("Bearer ", "").strip()
@@ -1271,19 +1345,18 @@ async def evaluate_speaking_audio(
     }
 
     try:
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={GEMINI_API_KEY}"
-        async with httpx.AsyncClient() as client:
-            res = await client.post(url, json=payload_body, timeout=45.0)
-            if res.status_code == 200 and "candidates" in res.json():
-                raw_res = res.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
-            else:
-                raw_res = await call_gemini_api(payload_body, timeout=45.0)
-
-        start_idx = raw_res.find("{")
-        end_idx = raw_res.rfind("}")
-        if start_idx != -1 and end_idx != -1:
-            return json.loads(raw_res[start_idx:end_idx + 1])
-        raise ValueError("JSON không hợp lệ từ AI")
+        raw_res = await call_gemini_api(
+            payload_body,
+            timeout=45.0,
+            models=["gemini-2.5-flash", "gemini-2.5-flash-lite"],
+        )
+        parsed = _extract_clean_json(raw_res)
+        if not isinstance(parsed, dict):
+            raise ValueError("JSON không hợp lệ từ AI")
+        feedback_text = parsed.get("pronunciation_feedback") or parsed.get("feedback") or ""
+        parsed["pronunciation_feedback"] = feedback_text
+        parsed["feedback"] = feedback_text
+        return parsed
     except HTTPException as http_e:
         raise http_e
     except Exception as e:
@@ -1307,7 +1380,8 @@ DEFAULT_HOME_INTRO = {
 
 
 AUDIO_STREAM_CACHE: dict[str, tuple[bytes, str]] = {}
-MAX_STREAM_CHUNK_BYTES = 2 * 1024 * 1024  # 2MB/gói để luôn nằm dưới ngưỡng 4.5MB của Vercel
+AUDIO_CACHE_LOCK = threading.Lock()
+MAX_STREAM_CHUNK_BYTES = 2 * 1024 * 1024
 
 def _iter_bytes(data: bytes, chunk_size: int = 524288):
     for i in range(0, len(data), chunk_size):
@@ -1316,8 +1390,10 @@ def _iter_bytes(data: bytes, chunk_size: int = 524288):
 @app.get("/api/audio/{drive_file_id}")
 def stream_drive_audio(drive_file_id: str, request: Request):
     try:
-        if drive_file_id in AUDIO_STREAM_CACHE:
-            audio_bytes, mime_type = AUDIO_STREAM_CACHE[drive_file_id]
+        with AUDIO_CACHE_LOCK:
+            cached = AUDIO_STREAM_CACHE.get(drive_file_id)
+        if cached:
+            audio_bytes, mime_type = cached
         else:
             service = _get_drive_service()
             meta = service.files().get(fileId=drive_file_id, fields="mimeType, name").execute()
@@ -1333,9 +1409,10 @@ def stream_drive_audio(drive_file_id: str, request: Request):
                 mime_type = "audio/ogg"
 
             audio_bytes = service.files().get_media(fileId=drive_file_id).execute()
-            if len(AUDIO_STREAM_CACHE) >= 6:
-                AUDIO_STREAM_CACHE.pop(next(iter(AUDIO_STREAM_CACHE)))
-            AUDIO_STREAM_CACHE[drive_file_id] = (audio_bytes, mime_type)
+            with AUDIO_CACHE_LOCK:
+                if len(AUDIO_STREAM_CACHE) > 30:
+                    AUDIO_STREAM_CACHE.pop(next(iter(AUDIO_STREAM_CACHE)))
+                AUDIO_STREAM_CACHE[drive_file_id] = (audio_bytes, mime_type)
 
         total_size = len(audio_bytes)
         range_header = request.headers.get("range")
@@ -1742,23 +1819,62 @@ def _extract_answer_key_map(key_text: str) -> dict[int, str]:
 
 
 def _split_blocks_into_chunks(body_text: str, max_chars: int = 8500) -> list[str]:
-    """Chia đề theo ranh giới từng bài đọc / nhóm câu hỏi để không tách rời đoạn văn khỏi câu hỏi."""
+    """Ưu tiên chia theo ranh giới đoạn văn / section lớn để không tách rời passage khỏi câu hỏi đi kèm."""
     capped_text = body_text[:60000]
-    blocks = re.split(
-        r'(?=\n\s*(?:Read the following|Mark the letter|PART\s+\d+|Part\s+\d+|Question\s+\d+[\.\:\)]|Câu\s+\d+[\.\:\)]))',
+    major_sections = re.split(
+        r'(?=\n\s*(?:<u>)?\s*(?:Read the following|Mark the letter|Circle the letter|Complete the following|Fill in each|SECTION\s+[A-Z0-9]+|PART\s+[IVX0-9]+|Part\s+[IVX0-9]+))',
         capped_text,
+        flags=re.I,
     )
     chunks = []
     current = ""
-    for block in blocks:
-        if len(current) + len(block) > max_chars and current.strip():
+    for sec in major_sections:
+        if not sec.strip():
+            continue
+        if len(sec) > max_chars:
+            if current.strip():
+                chunks.append(current.strip())
+                current = ""
+            sub_blocks = re.split(r'(?=\n\s*(?:Question|Câu)\s+\d{1,2}\s*[\.\:\)])', sec, flags=re.I)
+            sub_curr = ""
+            for sb in sub_blocks:
+                if len(sub_curr) + len(sb) > max_chars and sub_curr.strip():
+                    chunks.append(sub_curr.strip())
+                    sub_curr = sb
+                else:
+                    sub_curr += sb
+            if sub_curr.strip():
+                chunks.append(sub_curr.strip())
+        elif len(current) + len(sec) > max_chars and current.strip():
             chunks.append(current.strip())
-            current = block
+            current = sec
         else:
-            current += block
+            current += sec
+
     if current.strip():
         chunks.append(current.strip())
     return chunks or [capped_text]
+
+def _is_valid_regex_parse(items: list) -> bool:
+    """Chỉ chấp nhận regex khi câu hỏi liên tục, đủ phương án và không lẫn dạng bài bị hỏng."""
+    q_items = [i for i in items if i.get("type") in ("question", "writing")]
+    if len(q_items) < 5:
+        return False
+    q_nums = []
+    for it in q_items:
+        m = re.search(r'(?:Question|Câu)?\s*(\d{1,2})\b', it.get("question", ""), flags=re.I)
+        if not m:
+            return False
+        q_nums.append(int(m.group(1)))
+        if it.get("type") == "question":
+            opts = it.get("options") or []
+            ans = (it.get("correct_answer") or "").strip()
+            if len(opts) < 2 or not ans:
+                return False
+        else:
+            if re.search(r'(?:^|\n|\s)A[\.\)]\s+.*?(?:^|\n|\s)B[\.\)]\s+', it.get("question", ""), flags=re.S):
+                return False
+    return len(set(q_nums)) == len(q_nums) and len(q_nums) == (max(q_nums) - min(q_nums) + 1)
 
 
 
@@ -2023,10 +2139,7 @@ def _fast_regex_parse_quiz(extracted_text: str) -> list:
 async def _parse_quiz_with_chunking(extracted_text: str, exercise_type: str) -> list:
     if exercise_type in ("mixed", "reading", "thptqg"):
         fast_items = _fast_regex_parse_quiz(extracted_text)
-        q_items = [i for i in fast_items if i.get("type") in ("question", "writing")]
-        q_nums = [int(m.group(1)) for i in q_items if (m := re.search(r'(\d+)', i.get("question", "")))]
-        is_contiguous = bool(q_nums) and (len(set(q_nums)) == (max(q_nums) - min(q_nums) + 1))
-        if len(q_items) >= 5 and is_contiguous:
+        if _is_valid_regex_parse(fast_items):
             return await _enrich_explanations_with_ai(fast_items)
 
     body_text, key_text = _split_exam_body_and_key(extracted_text)
